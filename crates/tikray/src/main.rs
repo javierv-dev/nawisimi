@@ -1,5 +1,52 @@
-// Punto de entrada de la app. Por ahora solo confirma que el workspace compila;
-// la interfaz con Slint llega con el prototipo.
-fn main() {
-    println!("tikray {}", env!("CARGO_PKG_VERSION"));
+// En release no se abre una consola junto a la app.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod tray;
+mod views;
+
+use std::time::Duration;
+
+/// Componentes de `ui/*.slint`, generados por build.rs.
+mod ui {
+    // El código generado por Slint usa unwrap y todo!; los lints del workspace son para el nuestro.
+    #![allow(clippy::unwrap_used, clippy::todo)]
+    slint::include_modules!();
+}
+use ui::{MainWindow, TrayIcon};
+
+fn main() -> Result<(), slint::PlatformError> {
+    use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+
+    // with_active(false): la primera vez que Slint muestra la ventana no la activa. Desde ahí, mostrar
+    // y ocultar lo hace tikray-platform-windows, que decide si toma el foco o no.
+    let mut backend = slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .with_winit_window_attributes_hook(|attributes| {
+            attributes.with_active(false).with_skip_taskbar(true)
+        });
+    // Renderizador por software: en la prueba 1 arrancó en 47 ms con 22 MB, contra 280 ms y 140 MB de
+    // femtovg (OpenGL), con el mismo resultado visual. TIKRAY_RENDERER permite comparar otros.
+    let renderer = std::env::var("TIKRAY_RENDERER").unwrap_or_else(|_| "software".into());
+    backend = backend.renderer_name(renderer);
+    backend.select()?;
+
+    let main_window = views::main_window::MainWindowView::new()?;
+    let _tray = tray::create(main_window.clone())?;
+
+    if let Some(delay) = probe_delay() {
+        main_window.run_focus_probe(delay);
+    }
+
+    slint::run_event_loop_until_quit()
+}
+
+/// `--focus-probe <segundos>`: prueba automática del foco (ver `MainWindowView::run_focus_probe`).
+fn probe_delay() -> Option<Duration> {
+    let args: Vec<String> = std::env::args().collect();
+    let index = args.iter().position(|arg| arg == "--focus-probe")?;
+    let seconds = args
+        .get(index + 1)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(2);
+    Some(Duration::from_secs(seconds))
 }

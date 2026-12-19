@@ -1,0 +1,58 @@
+import { Button, TextEdit, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+
+// Ventana principal sin marco, que se abre junto al cursor. En el prototipo solo tiene la forma
+// final: la entrada de texto y el lugar de los resultados.
+export component MainWindow inherits Window {
+    title: "tikray";
+    no-frame: true;
+    always-on-top: true;
+    width: 420px;
+    height: 260px;
+    background: Palette.background;
+
+    // Muestra si la ventana tomó el foco; ayuda a comprobar a simple vista la prueba 1 del prototipo.
+    in property <bool> takes-focus;
+    in-out property <string> source-text;
+    callback close-clicked();
+
+    Rectangle {
+        border-width: 1px;
+        border-color: Palette.border;
+
+        VerticalBox {
+            HorizontalBox {
+                padding: 0;
+                Text {
+                    text: "tikray";
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.takes-focus ? @tr("focused") : @tr("without focus");
+                    color: Palette.foreground.transparentize(40%);
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: "×"; // U+00D7: Segoe UI lo tiene; "✕" (U+2715) no y se dibujaba vacío
+                    clicked => { root.close-clicked(); }
+                }
+            }
+
+            TextEdit {
+                text <=> root.source-text;
+                vertical-stretch: 1;
+            }
+
+            Rectangle {
+                height: 64px;
+                border-radius: 6px;
+                background: Palette.alternate-background;
+                Text {
+                    text: @tr("Translations will appear here");
+                    color: Palette.foreground.transparentize(40%);
+                }
+            }
+        }
+    }
+}

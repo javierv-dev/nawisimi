@@ -7,6 +7,12 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
+[workspace.dependencies]
+tikray-platform-windows = { path = "crates/tikray-platform-windows" }
+slint = "1.19"
+slint-build = "1.19"
+windows = "0.101"
+
 # Lints comunes. Cada crate los hereda con `[lints] workspace = true`.
 [workspace.lints.rust]
 # `deny` y no `forbid`: tikray-platform-windows necesita `unsafe` para windows-rs

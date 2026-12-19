@@ -1,0 +1,28 @@
+export component TrayIcon inherits SystemTrayIcon {
+    icon: @image-url("icons/tray.png");
+    tooltip: "tikray";
+
+    callback open-window();
+    // Solo para la prueba 1 del prototipo: da 3 s para cambiar a otra app y comprobar que conserva el foco.
+    callback open-without-focus-later();
+    callback quit();
+
+    // Clic izquierdo sobre el ícono.
+    clicked => { root.open-window(); }
+
+    Menu {
+        MenuItem {
+            title: @tr("Open window");
+            activated => { root.open-window(); }
+        }
+        MenuItem {
+            title: @tr("Show without focus in 3 s");
+            activated => { root.open-without-focus-later(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: @tr("Quit");
+            activated => { root.quit(); }
+        }
+    }
+}

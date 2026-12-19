@@ -8,3 +8,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+tikray-platform-windows.workspace = true
+# raw-window-handle-06: para obtener el HWND. unstable-winit-030: para crear la ventana sin activarla.
+slint = { workspace = true, features = ["raw-window-handle-06", "unstable-winit-030"] }
+raw-window-handle = "0.6"
+
+[build-dependencies]
+slint-build.workspace = true
