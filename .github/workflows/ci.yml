@@ -1,0 +1,30 @@
+# Revisa cada push y pull request: formato, lints y pruebas.
+# No genera binarios; los releases con Velopack llegan en el hito de distribución.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # rustup instala la versión y los componentes de rust-toolchain.toml al primer uso.
+      # Va antes del caché porque la clave del caché incluye la versión de rustc.
+      - run: cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
