@@ -24,3 +24,11 @@ all = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
+
+# En debug, las dependencias (Slint, windows) y el crate de plataforma (captura y OCR) se compilan
+# optimizados: sin esto la capa de captura dibuja a ~20 cuadros por segundo y el OCR tarda ~0,7 s.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.tikray-platform-windows]
+opt-level = 2

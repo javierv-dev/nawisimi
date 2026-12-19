@@ -1,5 +1,16 @@
 import { Button, TextEdit, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
 
+// Aviso en lugar del resultado cuando no hay texto que traducir.
+export enum Notice {
+    none,
+    // El atajo de traducir selección no encontró texto seleccionado.
+    no-selection,
+    // El OCR no reconoció texto en la región.
+    no-text-recognized,
+    // Windows no tiene idiomas con OCR instalados.
+    ocr-unavailable,
+}
+
 // Ventana principal sin marco, que se abre junto al cursor. En el prototipo solo tiene la forma
 // final: la entrada de texto y el lugar de los resultados.
 export component MainWindow inherits Window {
@@ -15,8 +26,7 @@ export component MainWindow inherits Window {
     in-out property <string> source-text;
     // Resultado de la traducción. En el prototipo es un eco del texto, hasta conectar un proveedor.
     in property <string> result-text;
-    // Se abrió con el atajo de traducir selección y no se encontró texto seleccionado.
-    in property <bool> selection-missing;
+    in property <Notice> notice;
     callback close-clicked();
 
     // Al mostrarse con foco, se escribe directo en la entrada.
@@ -69,7 +79,9 @@ export component MainWindow inherits Window {
                         x: 8px;
                         width: parent.width - 16px;
                         text: root.result-text != "" ? root.result-text
-                            : root.selection-missing ? @tr("No selected text found. Type or paste it above.")
+                            : root.notice == Notice.no-selection ? @tr("No selected text found. Type or paste it above.")
+                            : root.notice == Notice.no-text-recognized ? @tr("No text recognized in the region.")
+                            : root.notice == Notice.ocr-unavailable ? @tr("Windows has no OCR language installed. Add one in Settings > Time & language > Language.")
                             : @tr("Translations will appear here");
                         color: root.result-text != "" ? Palette.foreground : Palette.foreground.transparentize(40%);
                         wrap: word-wrap;

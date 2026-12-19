@@ -13,7 +13,7 @@ mod ui {
     #![allow(clippy::unwrap_used, clippy::todo)]
     slint::include_modules!();
 }
-use ui::{MainWindow, TrayIcon};
+use ui::{CaptureOverlay, MainWindow, Notice, TrayIcon};
 
 fn main() -> Result<(), slint::PlatformError> {
     use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
@@ -33,7 +33,11 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let main_window = views::main_window::MainWindowView::new()?;
     let _tray = tray::create(main_window.clone())?;
-    let _hotkeys = hotkeys::register(main_window.clone());
+    let capture = views::capture_overlay::CaptureOverlayView::new(hotkeys::recognize_region)?;
+    let _hotkeys = hotkeys::register(hotkeys::Views {
+        main: main_window.clone(),
+        capture,
+    });
 
     if let Some(delay) = probe_delay() {
         main_window.run_focus_probe(delay);

@@ -2,12 +2,11 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, PhysicalPosition, Timer};
 use tikray_platform_windows::popup;
 
-use crate::MainWindow;
+use crate::{MainWindow, Notice};
 
 /// Tamaño de la ventana en píxeles lógicos; debe coincidir con `main-window.slint`.
 const LOGICAL_SIZE: (f32, f32) = (420.0, 260.0);
@@ -62,7 +61,7 @@ impl MainWindowView {
         self.ui.set_takes_focus(take_focus);
         if take_focus {
             // Abrir la ventana para escribir no viene de una selección: no hay nada que avisar.
-            self.ui.set_selection_missing(false);
+            self.ui.set_notice(Notice::None);
         }
 
         if let Some(hwnd) = self.hwnd.get() {
@@ -81,7 +80,7 @@ impl MainWindowView {
         let weak = Rc::downgrade(self);
         Timer::single_shot(Duration::ZERO, move || {
             with_view(&weak, |view| {
-                let Some(hwnd) = view.read_hwnd() else {
+                let Some(hwnd) = super::read_hwnd(view.ui.window()) else {
                     eprintln!("Slint no entregó el HWND de la ventana");
                     return;
                 };
@@ -92,10 +91,11 @@ impl MainWindowView {
         });
     }
 
-    /// Abre la ventana sin foco con el texto seleccionado en la app de origen y su traducción. Sin
-    /// selección, deja la entrada vacía y lo avisa.
-    pub fn show_selection(self: &Rc<Self>, text: Option<String>) {
-        self.ui.set_selection_missing(text.is_none());
+    /// Abre la ventana sin foco con un texto que viene de fuera (la selección o el OCR) y su
+    /// traducción. Sin texto, deja la entrada vacía y muestra `notice`.
+    pub fn show_source(self: &Rc<Self>, text: Option<String>, notice: Notice) {
+        self.ui
+            .set_notice(if text.is_some() { Notice::None } else { notice });
         let text = text.unwrap_or_default();
         // Eco en lugar de la traducción: la prueba 5 conecta el primer proveedor.
         self.ui.set_result_text(text.as_str().into());
@@ -103,17 +103,13 @@ impl MainWindowView {
         self.show_at_cursor(false);
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.hwnd.get().is_some_and(popup::is_visible)
+    }
+
     pub fn hide(&self) {
         if let Some(hwnd) = self.hwnd.get() {
             popup::hide(hwnd);
-        }
-    }
-
-    fn read_hwnd(&self) -> Option<isize> {
-        let handle = self.ui.window().window_handle();
-        match handle.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
-            _ => None,
         }
     }
 

@@ -11,8 +11,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowTextW,
-    HWND_TOPMOST, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE,
+    HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
 };
 
@@ -27,10 +27,33 @@ pub struct Rect {
     pub bottom: i32,
 }
 
+impl From<RECT> for Rect {
+    fn from(rect: RECT) -> Self {
+        Self {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        }
+    }
+}
+
+impl Rect {
+    pub fn width(&self) -> i32 {
+        self.right - self.left
+    }
+
+    pub fn height(&self) -> i32 {
+        self.bottom - self.top
+    }
+}
+
 /// Dónde está el cursor y cómo es el monitor que lo contiene.
 #[derive(Debug, Clone, Copy)]
 pub struct CursorMonitor {
     pub cursor: (i32, i32),
+    /// Monitor completo, en píxeles físicos.
+    pub bounds: Rect,
     /// Área de trabajo del monitor, sin la barra de tareas, en píxeles físicos.
     pub work_area: Rect,
     /// Escala del monitor: 1.0 a 96 ppp, 1.25 a 120 ppp.
@@ -54,20 +77,10 @@ pub fn cursor_monitor() -> Option<CursorMonitor> {
     let (mut dpi_x, mut dpi_y) = (96, 96);
     // SAFETY: las salidas son variables locales; si la llamada falla se queda la escala 1.0.
     let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
-    let RECT {
-        left,
-        top,
-        right,
-        bottom,
-    } = info.rcWork;
     Some(CursorMonitor {
         cursor: (point.x, point.y),
-        work_area: Rect {
-            left,
-            top,
-            right,
-            bottom,
-        },
+        bounds: info.rcMonitor.into(),
+        work_area: info.rcWork.into(),
         scale: dpi_x as f32 / 96.0,
     })
 }
@@ -134,6 +147,11 @@ pub fn hide(raw: isize) {
     unsafe {
         let _ = ShowWindow(hwnd(raw), SW_HIDE);
     }
+}
+
+pub fn is_visible(raw: isize) -> bool {
+    // SAFETY: solo consulta el estado de la ventana.
+    unsafe { IsWindowVisible(hwnd(raw)) }.as_bool()
 }
 
 /// HWND y título de la ventana activa. Sirve para comprobar quién tiene el foco.
