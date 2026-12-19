@@ -1,0 +1,39 @@
+# tikray
+
+Traductor de escritorio para Windows: traducción, OCR y lectura en voz alta, rápido y liviano. Escrito en Rust.
+
+*Tikray* en quechua significa "transformar"; *t'ikray*, "traducir".
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+
+## Estado
+
+En desarrollo inicial. Todavía no hay una versión usable.
+
+## Requisitos
+
+- Windows 10 o 11.
+- [Rust](https://rustup.rs) estable. La versión y los componentes se instalan solos desde `rust-toolchain.toml`.
+- Herramientas de compilación de C++ de Visual Studio (MSVC).
+
+## Comandos
+
+| Qué | Comando |
+| --- | --- |
+| Ejecutar | `cargo run` |
+| Compilar para distribuir | `cargo build --release` |
+| Pruebas | `cargo test --workspace` |
+| Formato | `cargo fmt --all` |
+| Lints | `cargo clippy --workspace --all-targets -- -D warnings` |
+
+Antes de cada commit: formato, lints y pruebas sin errores.
+
+## Documentación
+
+- [Arquitectura](docs/arquitectura.md): crates, carpetas, flujo de datos e hilos.
+- [Nomenclatura](docs/nomenclatura.md): nombres, idioma y escritura.
+- [Decisiones](docs/decisiones/README.md): por qué se eligió cada pieza importante.
+
+## Licencia
+
+[MIT](LICENSE). La interfaz usa [Slint](https://slint.dev) bajo su licencia Royalty-free ([decisión 0004](docs/decisiones/0004-licencia-de-slint.md)).

@@ -1,0 +1,12 @@
+# Decisiones de arquitectura
+
+Cada archivo registra una decisión importante: qué se decidió, por qué y qué se descartó. Una decisión no se edita después de aceptada; si cambia, se escribe una nueva que la reemplaza.
+
+| N.º | Decisión | Estado |
+| --- | --- | --- |
+| [0001](0001-rust-y-slint.md) | Rust con Slint para la app | Aceptada |
+| [0002](0002-puertos-y-adaptadores.md) | Arquitectura de puertos y adaptadores | Aceptada |
+| [0003](0003-sin-plugins-en-el-mvp.md) | Sin sistema de plugins en el MVP | Aceptada |
+| [0004](0004-licencia-de-slint.md) | Slint bajo su licencia Royalty-free | Aceptada |
+
+Formato de cada archivo: **Contexto** (el problema), **Decisión**, **Consecuencias** (qué se gana y qué se paga) y **Descartado** (alternativas y por qué no).

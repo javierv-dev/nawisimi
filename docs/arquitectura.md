@@ -1,0 +1,253 @@
+# Arquitectura de tikray
+
+Estado: propuesta para el MVP, 2026-12-19. Se ajusta cuando el prototipo (fase 1 del plan) valide o descarte cada punto marcado como pendiente.
+
+## Estilo: puertos y adaptadores
+
+El núcleo (`tikray-core`) define los tipos del dominio y los contratos (traits) que necesita: traducir, reconocer texto, sintetizar voz, reproducir audio. No conoce Windows, ni la interfaz, ni HTTP, ni SQLite.
+
+Todo lo demás son adaptadores que implementan esos contratos:
+
+- los proveedores HTTP (`tikray-providers`, `tikray-providers-unofficial`);
+- la plataforma (`tikray-platform-windows`);
+- el almacenamiento (`tikray-storage`).
+
+El binario (`tikray`) es la raíz de composición: crea los adaptadores, los conecta con el núcleo y dibuja la interfaz.
+
+### Regla de dependencias
+
+Las dependencias siempre apuntan hacia el núcleo. Ningún adaptador depende de otro.
+
+```
+                       tikray (binario)
+        ┌───────────────┬──────┴───────┬────────────────┐
+        ▼               ▼              ▼                ▼
+tikray-providers  tikray-providers  tikray-platform  tikray-storage
+                  -unofficial       -windows
+        │               │              │                │
+        └───────────────┴──────┬───────┴────────────────┘
+                               ▼
+                          tikray-core
+```
+
+`tikray-providers-unofficial` se incluye en el binario con la feature `unofficial`, activa por defecto. Compilar con `--no-default-features` produce una edición sin servicios no oficiales.
+
+## Crates
+
+| Crate | Responsabilidad | Dependencias externas principales |
+| --- | --- | --- |
+| `tikray-core` | Tipos del dominio, contratos de proveedores, esquema de configuración y orquestador que consulta a los proveedores en paralelo | tokio (sync), tokio-util (cancelación), futures, serde, thiserror, async-trait |
+| `tikray-providers` | Proveedores oficiales: DeepL y uno compatible con OpenAI (con streaming SSE) | reqwest (rustls, stream), serde_json |
+| `tikray-providers-unofficial` | Proveedores no oficiales: Google web, Microsoft Edge, Edge TTS | reqwest, tokio-tungstenite (WebSocket de Edge TTS) |
+| `tikray-platform-windows` | Atajos globales, texto seleccionado, captura de pantalla, portapapeles, instancia única, OCR y voz de Windows, reproducción de audio | windows (windows-rs) |
+| `tikray-storage` | Configuración en TOML, API keys en el Administrador de credenciales, historial en SQLite | toml, serde, rusqlite, keyring, directories |
+| `tikray` | Interfaz en Slint, ventanas, bandeja, raíz de composición, actualizaciones, logging | slint, slint-build, tokio (runtime), velopack, tracing, anyhow |
+
+## Estructura de carpetas
+
+```
+tikray/
+├── Cargo.toml                       # workspace, versiones y lints compartidos
+├── rust-toolchain.toml              # versión de Rust con rustfmt y clippy
+├── LICENSE
+├── README.md
+├── docs/
+│   ├── arquitectura.md              # este archivo
+│   ├── nomenclatura.md              # nombres, idioma y escritura
+│   └── decisiones/                  # un archivo por decisión importante
+└── crates/
+    ├── tikray/                      # binario
+    │   ├── Cargo.toml
+    │   ├── build.rs                 # compila ui/*.slint con slint-build
+    │   ├── ui/
+    │   │   ├── main-window.slint    # entrada de texto y resultados por servicio
+    │   │   ├── capture-overlay.slint
+    │   │   ├── settings-window.slint
+    │   │   ├── about-window.slint   # incluye AboutSlint (decisión 0004)
+    │   │   └── components/          # piezas reutilizables (tarjeta de resultado, formulario por esquema)
+    │   └── src/
+    │       ├── main.rs              # Velopack, logging, runtime de tokio, arranque
+    │       ├── app.rs               # raíz de composición: crea y conecta todo
+    │       ├── registry.rs          # lista de proveedores compilados
+    │       ├── tray.rs
+    │       └── views/               # controladores de cada ventana
+    │           ├── main_window.rs
+    │           ├── capture.rs
+    │           ├── settings.rs
+    │           └── about.rs
+    ├── tikray-core/
+    │   └── src/
+    │       ├── lib.rs
+    │       ├── lang.rs              # idiomas y detección local
+    │       ├── translate.rs         # TranslateProvider, TranslateRequest, TranslateEvent
+    │       ├── ocr.rs               # OcrProvider, OcrResult con cajas de texto
+    │       ├── tts.rs               # TtsProvider, AudioOutput
+    │       ├── settings_schema.rs   # campos declarados por cada proveedor
+    │       ├── orchestrator.rs      # consultas en paralelo y cancelación
+    │       └── error.rs
+    ├── tikray-providers/
+    │   └── src/
+    │       ├── lib.rs
+    │       ├── http.rs              # cliente compartido, proxy, redacción de secretos en logs
+    │       ├── deepl.rs
+    │       └── openai_compat.rs
+    ├── tikray-providers-unofficial/
+    │   └── src/
+    │       ├── lib.rs
+    │       ├── google_web.rs
+    │       ├── microsoft_edge.rs
+    │       └── edge_tts.rs
+    ├── tikray-platform-windows/
+    │   └── src/
+    │       ├── lib.rs
+    │       ├── hotkeys.rs
+    │       ├── selection.rs         # UI Automation, con Ctrl+C como respaldo
+    │       ├── capture.rs
+    │       ├── clipboard.rs
+    │       ├── single_instance.rs
+    │       ├── ocr.rs               # Windows.Media.Ocr como OcrProvider
+    │       ├── speech.rs            # SpeechSynthesizer como TtsProvider
+    │       └── audio.rs             # AudioOutput
+    └── tikray-storage/
+        └── src/
+            ├── lib.rs
+            ├── config.rs            # config.toml
+            ├── secrets.rs           # API keys en el Administrador de credenciales
+            ├── history.rs
+            └── migrations.rs        # esquema versionado con PRAGMA user_version
+```
+
+Hoy solo existe `crates/tikray` con un `main.rs` mínimo. El resto se crea a medida que cada parte entra en el prototipo o en el MVP.
+
+## Contratos del núcleo
+
+Boceto; los nombres y firmas pueden cambiar durante el prototipo.
+
+```rust
+#[async_trait::async_trait]
+pub trait TranslateProvider: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn display_name(&self) -> &str;
+    fn settings_schema(&self) -> SettingsSchema;
+    fn supported_langs(&self) -> LangSupport;
+
+    /// Emite eventos a medida que llega la respuesta (streaming) y termina con Done o Failed.
+    async fn translate(
+        &self,
+        request: TranslateRequest,
+        events: EventSink<TranslateEvent>,
+        cancel: CancellationToken,
+    ) -> Result<(), ProviderError>;
+}
+
+pub enum TranslateEvent {
+    Started,
+    Delta(String), // fragmento de texto, para proveedores con streaming
+    Done { text: String },
+    Failed(ProviderError),
+}
+
+#[async_trait::async_trait]
+pub trait OcrProvider: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn settings_schema(&self) -> SettingsSchema;
+    fn returns_boxes(&self) -> bool; // necesario para traducir imágenes en la versión 2.0
+    async fn recognize(&self, image: OcrImage, cancel: CancellationToken) -> Result<OcrResult, ProviderError>;
+}
+
+#[async_trait::async_trait]
+pub trait TtsProvider: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn settings_schema(&self) -> SettingsSchema;
+    /// Devuelve audio; reproducirlo es trabajo de AudioOutput, no del proveedor.
+    async fn synthesize(&self, text: &str, lang: Lang, cancel: CancellationToken) -> Result<Audio, ProviderError>;
+}
+```
+
+Se usa `async-trait` porque los proveedores se guardan como `Box<dyn TranslateProvider>`, y un `async fn` nativo en un trait no se puede usar a través de `dyn`.
+
+### Configuración declarada como datos
+
+Cada proveedor describe sus campos y la interfaz arma el formulario. Ningún proveedor dibuja su propia ventana.
+
+```rust
+pub struct SettingsSchema {
+    pub fields: Vec<SettingsField>,
+}
+
+pub struct SettingsField {
+    pub key: &'static str,
+    pub label: String,
+    pub kind: FieldKind,
+    pub required: bool,
+}
+
+pub enum FieldKind {
+    Text { default: Option<String> },
+    Secret,                    // se guarda en el Administrador de credenciales, nunca en el TOML
+    Url { default: Option<String> },
+    Select { options: Vec<String>, default: usize },
+    Number { min: f64, max: f64, default: f64 },
+    Toggle { default: bool },
+}
+```
+
+## Flujo: traducir el texto seleccionado
+
+1. `tikray-platform-windows` detecta el atajo y envía un evento a la app.
+2. La app pide el texto seleccionado: primero por UI Automation y, si falla, simulando Ctrl+C y restaurando el portapapeles.
+3. La app muestra la ventana principal junto al cursor y arma un `TranslateRequest`.
+4. El orquestador lanza cada proveedor activo en su propia tarea de tokio, todas con el mismo `CancellationToken`.
+5. Cada proveedor emite `TranslateEvent` por un canal; los que tienen streaming envían `Delta` a medida que llega el texto.
+6. La app recibe los eventos y actualiza la tarjeta de cada servicio con `Weak::upgrade_in_event_loop` de Slint.
+7. Cuando todos terminan, `tikray-storage` guarda la entrada en el historial.
+
+Una petición nueva cancela la anterior antes de empezar.
+
+El OCR sigue el mismo camino: el atajo abre `capture-overlay`, el usuario elige la región y la imagen pasa por un `OcrProvider` antes de llegar al orquestador como texto.
+
+## Modelo de hilos
+
+- **Hilo principal:** el event loop de Slint (ventanas y bandeja). Nada bloqueante corre aquí.
+- **Runtime de tokio multihilo:** se crea en `main.rs` y corre en sus propios hilos. Atiende la red, los proveedores y el historial. rusqlite es síncrono, así que sus llamadas van por `spawn_blocking`.
+- **De tokio a la interfaz:** `slint::invoke_from_event_loop` o `Weak::upgrade_in_event_loop`.
+- **De la interfaz a tokio:** un `tokio::runtime::Handle` guardado en la app, con `handle.spawn(...)`.
+- **APIs async de WinRT** (OCR y voz de Windows): se esperan dentro de `spawn_blocking`, para no bloquear ni el hilo de Slint ni los de tokio.
+
+## Datos en disco
+
+| Qué | Dónde |
+| --- | --- |
+| Configuración, sin secretos | `%APPDATA%\tikray\config.toml` |
+| API keys | Administrador de credenciales de Windows |
+| Historial | `%APPDATA%\tikray\history.sqlite3` |
+| Logs | `%LOCALAPPDATA%\tikray\logs\` (un archivo por día) |
+
+## Errores y logging
+
+- Los crates de biblioteca definen errores tipados con `thiserror`. Por ejemplo, `ProviderError` distingue red, autenticación, límite de uso, idioma no soportado y respuesta inválida, para que la interfaz muestre un mensaje útil.
+- El binario usa `anyhow` para errores de arranque y composición.
+- El logging usa `tracing`, con `tracing-appender` para escribir a archivo.
+- Las API keys y los encabezados de autenticación se redactan antes de registrar cualquier petición. A STranslate se le reportó una API key escrita en texto plano en sus logs; aquí se evita desde el diseño.
+
+## Pruebas
+
+| Crate | Cómo se prueba |
+| --- | --- |
+| `tikray-core` | Pruebas unitarias del orquestador con proveedores falsos: paralelismo, cancelación, errores |
+| `tikray-providers` y `-unofficial` | Servidor HTTP simulado (wiremock); en CI nunca se llama a APIs reales |
+| `tikray-storage` | SQLite en memoria y un directorio temporal para el TOML |
+| `tikray-platform-windows` | Mayormente pruebas manuales durante el prototipo |
+
+CI en GitHub Actions sobre `windows-latest`: `cargo fmt --check`, `cargo clippy -- -D warnings` y `cargo test`.
+
+## Convenciones
+
+Nombres, idioma y escritura: [nomenclatura.md](nomenclatura.md). Un proveedor es un archivo y se activa agregándolo en `crates/tikray/src/registry.rs`.
+
+## Pendiente de validar en el prototipo
+
+- Atajos globales: el crate `global-hotkey` o `RegisterHotKey` directo con windows-rs, y en qué hilo se registran.
+- Capa de selección de captura: ventana transparente de Slint o ventana Win32 propia.
+- Reproducción de audio: crate `rodio` o `MediaPlayer` de WinRT.
+- Popup junto al cursor sin robar el foco a la aplicación de origen.
