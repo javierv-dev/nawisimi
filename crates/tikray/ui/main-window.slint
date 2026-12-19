@@ -9,6 +9,10 @@ export enum Notice {
     no-text-recognized,
     // Windows no tiene idiomas con OCR instalados.
     ocr-unavailable,
+    // No hay proveedor de traducción configurado.
+    no-provider,
+    // El proveedor falló; el detalle va en `error-text`.
+    translate-failed,
 }
 
 // Ventana principal sin marco, que se abre junto al cursor. En el prototipo solo tiene la forma
@@ -18,16 +22,19 @@ export component MainWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     width: 420px;
-    height: 260px;
+    height: 320px;
     background: Palette.background;
 
     // Muestra si la ventana tomó el foco; ayuda a comprobar a simple vista la prueba 1 del prototipo.
     in property <bool> takes-focus;
     in-out property <string> source-text;
-    // Resultado de la traducción. En el prototipo es un eco del texto, hasta conectar un proveedor.
+    // Traducción; crece a medida que llegan los fragmentos.
     in property <string> result-text;
+    in property <bool> translating;
+    in property <string> error-text;
     in property <Notice> notice;
     callback close-clicked();
+    callback translate-clicked();
 
     // Al mostrarse con foco, se escribe directo en la entrada.
     forward-focus: input;
@@ -71,23 +78,43 @@ export component MainWindow inherits Window {
                     vertical-stretch: 1;
                 }
 
+                HorizontalBox {
+                    padding: 0;
+                    Text {
+                        text: root.translating ? @tr("Translating…") : "";
+                        color: Palette.foreground.transparentize(40%);
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: @tr("Translate");
+                        clicked => { root.translate-clicked(); }
+                    }
+                }
+
                 Rectangle {
-                    height: 64px;
+                    vertical-stretch: 1;
+                    min-height: 64px;
                     border-radius: 6px;
                     background: Palette.alternate-background;
                     Text {
                         x: 8px;
+                        y: 6px;
                         width: parent.width - 16px;
+                        height: parent.height - 12px;
                         text: root.result-text != "" ? root.result-text
                             : root.notice == Notice.no-selection ? @tr("No selected text found. Type or paste it above.")
                             : root.notice == Notice.no-text-recognized ? @tr("No text recognized in the region.")
                             : root.notice == Notice.ocr-unavailable ? @tr("Windows has no OCR language installed. Add one in Settings > Time & language > Language.")
+                            : root.notice == Notice.no-provider ? @tr("No translation service configured. Set TIKRAY_LLM_MODEL (and TIKRAY_LLM_BASE_URL and TIKRAY_LLM_API_KEY if needed).")
+                            : root.notice == Notice.translate-failed ? @tr("Translation failed: {}", root.error-text)
+                            : root.translating ? ""
                             : @tr("Translations will appear here");
                         color: root.result-text != "" ? Palette.foreground : Palette.foreground.transparentize(40%);
                         wrap: word-wrap;
                         overflow: elide;
                         horizontal-alignment: root.result-text != "" ? left : center;
-                        vertical-alignment: center;
+                        vertical-alignment: root.result-text != "" ? top : center;
                     }
                 }
             }

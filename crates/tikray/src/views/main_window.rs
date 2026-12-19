@@ -1,34 +1,50 @@
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, PhysicalPosition, Timer};
+use tikray_core::{Orchestrator, TranslateEvent, Update};
 use tikray_platform_windows::popup;
 
-use crate::{MainWindow, Notice};
+use crate::{MainWindow, Notice, translation};
 
 /// Tamaño de la ventana en píxeles lógicos; debe coincidir con `main-window.slint`.
-const LOGICAL_SIZE: (f32, f32) = (420.0, 260.0);
+const LOGICAL_SIZE: (f32, f32) = (420.0, 320.0);
 
 pub struct MainWindowView {
     ui: MainWindow,
     /// Se conoce después de que Slint crea la ventana nativa, en el primer `show`.
     hwnd: Cell<Option<isize>>,
     takes_focus: Cell<bool>,
+    /// `None` si no hay proveedor configurado.
+    translator: Option<Arc<Orchestrator>>,
+    /// Petición cuyos eventos se muestran; los de peticiones anteriores se descartan. Atómico porque
+    /// lo leen los callbacks, que deben poder enviarse entre hilos.
+    current_request: Arc<AtomicU64>,
 }
 
 impl MainWindowView {
-    pub fn new() -> Result<Rc<Self>, slint::PlatformError> {
+    pub fn new(translator: Option<Arc<Orchestrator>>) -> Result<Rc<Self>, slint::PlatformError> {
         let view = Rc::new(Self {
             ui: MainWindow::new()?,
             hwnd: Cell::new(None),
             takes_focus: Cell::new(false),
+            translator,
+            current_request: Arc::new(AtomicU64::new(0)),
         });
 
         let weak = Rc::downgrade(&view);
         view.ui
             .on_close_clicked(move || with_view(&weak, |view| view.hide()));
+        let weak = Rc::downgrade(&view);
+        view.ui.on_translate_clicked(move || {
+            with_view(&weak, |view| {
+                view.translate(view.ui.get_source_text().to_string());
+            });
+        });
 
         // Con foco, la ventana se comporta como un menú: se oculta al hacer clic en otra app.
         let weak = Rc::downgrade(&view);
@@ -94,20 +110,71 @@ impl MainWindowView {
     /// Abre la ventana sin foco con un texto que viene de fuera (la selección o el OCR) y su
     /// traducción. Sin texto, deja la entrada vacía y muestra `notice`.
     pub fn show_source(self: &Rc<Self>, text: Option<String>, notice: Notice) {
-        self.ui
-            .set_notice(if text.is_some() { Notice::None } else { notice });
-        let text = text.unwrap_or_default();
-        // Eco en lugar de la traducción: la prueba 5 conecta el primer proveedor.
-        self.ui.set_result_text(text.as_str().into());
-        self.ui.set_source_text(text.into());
+        match text {
+            Some(text) => {
+                self.ui.set_source_text(text.as_str().into());
+                self.translate(text);
+            }
+            None => {
+                self.cancel_translation();
+                self.ui.set_source_text("".into());
+                self.ui.set_result_text("".into());
+                self.ui.set_notice(notice);
+            }
+        }
         self.show_at_cursor(false);
+    }
+
+    /// Lanza la traducción de `text`; cancela la que estuviera en curso. El resultado llega por
+    /// partes y se va mostrando.
+    fn translate(&self, text: String) {
+        self.ui.set_result_text("".into());
+        self.ui.set_error_text("".into());
+        if text.trim().is_empty() {
+            self.cancel_translation();
+            self.ui.set_notice(Notice::None);
+            return;
+        }
+        let Some(translator) = &self.translator else {
+            self.ui.set_notice(Notice::NoProvider);
+            return;
+        };
+        self.ui.set_notice(Notice::None);
+        self.ui.set_translating(true);
+
+        let ui = self.ui.as_weak();
+        let current = self.current_request.clone();
+        let chars = text.chars().count();
+        let start = Instant::now();
+        let first_delta = AtomicBool::new(true);
+        let id = translator.translate(translation::request(text), move |update| {
+            log_update(&update, start, chars, &first_delta);
+            let current = current.clone();
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                if update.request == current.load(Ordering::Relaxed) {
+                    apply(&ui, update.event);
+                }
+            });
+        });
+        // Los eventos se muestran en el hilo de la UI, que es este: ninguno se procesa antes de
+        // guardar el id.
+        self.current_request.store(id, Ordering::Relaxed);
+    }
+
+    fn cancel_translation(&self) {
+        if let Some(translator) = &self.translator {
+            translator.cancel();
+        }
+        self.ui.set_translating(false);
     }
 
     pub fn is_visible(&self) -> bool {
         self.hwnd.get().is_some_and(popup::is_visible)
     }
 
+    /// Oculta la ventana y cancela la traducción en curso: nadie la va a leer y cuesta tokens.
     pub fn hide(&self) {
+        self.cancel_translation();
         if let Some(hwnd) = self.hwnd.get() {
             popup::hide(hwnd);
         }
@@ -158,6 +225,49 @@ fn report(mode: &str, previous: isize, view: &MainWindowView) {
         "otra ventana"
     };
     println!("[{mode}] ventana activa: {owner} ({title:?})");
+}
+
+/// Muestra un evento del proveedor en la ventana.
+fn apply(ui: &MainWindow, event: TranslateEvent) {
+    match event {
+        TranslateEvent::Started => ui.set_translating(true),
+        TranslateEvent::Delta(delta) => {
+            let mut text = ui.get_result_text().to_string();
+            text.push_str(&delta);
+            ui.set_result_text(text.into());
+        }
+        TranslateEvent::Done { text } => {
+            ui.set_result_text(text.trim().into());
+            ui.set_translating(false);
+        }
+        TranslateEvent::Failed(error) => {
+            ui.set_result_text("".into());
+            ui.set_error_text(error.to_string().into());
+            ui.set_notice(Notice::TranslateFailed);
+            ui.set_translating(false);
+        }
+    }
+}
+
+/// Informa tiempos y largos, nunca el texto: los logs no deben guardar lo que el usuario traduce.
+fn log_update(update: &Update, start: Instant, chars: usize, first_delta: &AtomicBool) {
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    let provider = update.provider;
+    match &update.event {
+        TranslateEvent::Started => {}
+        TranslateEvent::Delta(_) => {
+            if first_delta.swap(false, Ordering::Relaxed) {
+                eprintln!("[traducción] {provider}: primer fragmento a los {ms:.0} ms");
+            }
+        }
+        TranslateEvent::Done { text } => eprintln!(
+            "[traducción] {provider}: {chars} → {} caracteres en {ms:.0} ms",
+            text.chars().count()
+        ),
+        TranslateEvent::Failed(error) => {
+            eprintln!("[traducción] {provider}: falló a los {ms:.0} ms: {error}");
+        }
+    }
 }
 
 fn with_view(weak: &Weak<MainWindowView>, action: impl FnOnce(&Rc<MainWindowView>)) {

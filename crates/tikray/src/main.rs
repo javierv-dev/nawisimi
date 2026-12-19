@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod hotkeys;
+mod translation;
 mod tray;
 mod views;
 
@@ -31,7 +32,17 @@ fn main() -> Result<(), slint::PlatformError> {
     backend = backend.renderer_name(renderer);
     backend.select()?;
 
-    let main_window = views::main_window::MainWindowView::new()?;
+    // Red y proveedores corren en tokio; el hilo principal queda para Slint. Dos hilos alcanzan:
+    // las tareas pasan casi todo el tiempo esperando la red.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("tikray-tokio")
+        .enable_all()
+        .build()
+        .map_err(|error| slint::PlatformError::Other(error.to_string()))?;
+    let translator = translation::orchestrator(runtime.handle().clone());
+
+    let main_window = views::main_window::MainWindowView::new(translator)?;
     let _tray = tray::create(main_window.clone())?;
     let capture = views::capture_overlay::CaptureOverlayView::new(hotkeys::recognize_region)?;
     let _hotkeys = hotkeys::register(hotkeys::Views {
