@@ -15,42 +15,56 @@ export component MainWindow inherits Window {
     in-out property <string> source-text;
     callback close-clicked();
 
-    Rectangle {
-        border-width: 1px;
-        border-color: Palette.border;
+    // Al mostrarse con foco, se escribe directo en la entrada.
+    forward-focus: input;
 
-        VerticalBox {
-            HorizontalBox {
-                padding: 0;
-                Text {
-                    text: "tikray";
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                Text {
-                    text: root.takes-focus ? @tr("focused") : @tr("without focus");
-                    color: Palette.foreground.transparentize(40%);
-                    vertical-alignment: center;
-                }
-                Button {
-                    text: "×"; // U+00D7: Segoe UI lo tiene; "✕" (U+2715) no y se dibujaba vacío
-                    clicked => { root.close-clicked(); }
-                }
+    // Escape cierra la ventana. La tecla llega aquí porque la entrada no la usa y la deja subir.
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-clicked();
+                return accept;
             }
+            reject
+        }
 
-            TextEdit {
-                text <=> root.source-text;
-                vertical-stretch: 1;
-            }
+        Rectangle {
+            border-width: 1px;
+            border-color: Palette.border;
 
-            Rectangle {
-                height: 64px;
-                border-radius: 6px;
-                background: Palette.alternate-background;
-                Text {
-                    text: @tr("Translations will appear here");
-                    color: Palette.foreground.transparentize(40%);
+            VerticalBox {
+                HorizontalBox {
+                    padding: 0;
+                    Text {
+                        text: "tikray";
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.takes-focus ? @tr("focused") : @tr("without focus");
+                        color: Palette.foreground.transparentize(40%);
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "×"; // U+00D7: Segoe UI lo tiene; "✕" (U+2715) no y se dibujaba vacío
+                        clicked => { root.close-clicked(); }
+                    }
+                }
+
+                input := TextEdit {
+                    text <=> root.source-text;
+                    vertical-stretch: 1;
+                }
+
+                Rectangle {
+                    height: 64px;
+                    border-radius: 6px;
+                    background: Palette.alternate-background;
+                    Text {
+                        text: @tr("Translations will appear here");
+                        color: Palette.foreground.transparentize(40%);
+                    }
                 }
             }
         }

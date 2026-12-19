@@ -1,6 +1,7 @@
 // En release no se abre una consola junto a la app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod hotkeys;
 mod tray;
 mod views;
 
@@ -32,6 +33,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let main_window = views::main_window::MainWindowView::new()?;
     let _tray = tray::create(main_window.clone())?;
+    let _hotkeys = hotkeys::register(main_window.clone());
 
     if let Some(delay) = probe_delay() {
         main_window.run_focus_probe(delay);
