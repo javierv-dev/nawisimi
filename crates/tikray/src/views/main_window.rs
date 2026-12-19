@@ -60,6 +60,10 @@ impl MainWindowView {
         }
         self.takes_focus.set(take_focus);
         self.ui.set_takes_focus(take_focus);
+        if take_focus {
+            // Abrir la ventana para escribir no viene de una selección: no hay nada que avisar.
+            self.ui.set_selection_missing(false);
+        }
 
         if let Some(hwnd) = self.hwnd.get() {
             popup::set_no_activate(hwnd, !take_focus);
@@ -86,6 +90,17 @@ impl MainWindowView {
                 popup::show(hwnd, take_focus);
             });
         });
+    }
+
+    /// Abre la ventana sin foco con el texto seleccionado en la app de origen y su traducción. Sin
+    /// selección, deja la entrada vacía y lo avisa.
+    pub fn show_selection(self: &Rc<Self>, text: Option<String>) {
+        self.ui.set_selection_missing(text.is_none());
+        let text = text.unwrap_or_default();
+        // Eco en lugar de la traducción: la prueba 5 conecta el primer proveedor.
+        self.ui.set_result_text(text.as_str().into());
+        self.ui.set_source_text(text.into());
+        self.show_at_cursor(false);
     }
 
     pub fn hide(&self) {

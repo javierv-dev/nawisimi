@@ -13,6 +13,10 @@ export component MainWindow inherits Window {
     // Muestra si la ventana tomó el foco; ayuda a comprobar a simple vista la prueba 1 del prototipo.
     in property <bool> takes-focus;
     in-out property <string> source-text;
+    // Resultado de la traducción. En el prototipo es un eco del texto, hasta conectar un proveedor.
+    in property <string> result-text;
+    // Se abrió con el atajo de traducir selección y no se encontró texto seleccionado.
+    in property <bool> selection-missing;
     callback close-clicked();
 
     // Al mostrarse con foco, se escribe directo en la entrada.
@@ -62,8 +66,16 @@ export component MainWindow inherits Window {
                     border-radius: 6px;
                     background: Palette.alternate-background;
                     Text {
-                        text: @tr("Translations will appear here");
-                        color: Palette.foreground.transparentize(40%);
+                        x: 8px;
+                        width: parent.width - 16px;
+                        text: root.result-text != "" ? root.result-text
+                            : root.selection-missing ? @tr("No selected text found. Type or paste it above.")
+                            : @tr("Translations will appear here");
+                        color: root.result-text != "" ? Palette.foreground : Palette.foreground.transparentize(40%);
+                        wrap: word-wrap;
+                        overflow: elide;
+                        horizontal-alignment: root.result-text != "" ? left : center;
+                        vertical-alignment: center;
                     }
                 }
             }
