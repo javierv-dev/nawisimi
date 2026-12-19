@@ -12,7 +12,7 @@ En desarrollo inicial. Todavía no hay una versión usable.
 
 ## Requisitos
 
-- Windows 10 o 11.
+- Windows 11. Windows 10 debería funcionar, pero no se prueba.
 - [Rust](https://rustup.rs) estable. La versión y los componentes se instalan solos desde `rust-toolchain.toml`.
 - Herramientas de compilación de C++ de Visual Studio (MSVC).
 

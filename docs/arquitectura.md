@@ -1,6 +1,6 @@
 # Arquitectura de tikray
 
-Estado: propuesta para el MVP, 2026-12-19. Se ajusta cuando el prototipo (fase 1 del plan) valide o descarte cada punto marcado como pendiente.
+Estado: base técnica del MVP, 2026-12-19. Se ajusta durante el desarrollo, y cuando el prototipo valide o descarte cada punto marcado como pendiente.
 
 ## Estilo: puertos y adaptadores
 
@@ -204,7 +204,7 @@ pub enum FieldKind {
 
 Una petición nueva cancela la anterior antes de empezar.
 
-El OCR sigue el mismo camino: el atajo abre `capture-overlay`, el usuario elige la región y la imagen pasa por un `OcrProvider` antes de llegar al orquestador como texto.
+El OCR sigue el mismo camino: el atajo abre `capture-overlay`, el usuario elige la región y la imagen pasa por un `OcrProvider` antes de llegar al orquestador como texto. En la versión 1.0 el único `OcrProvider` es el OCR de Windows. Ese OCR solo reconoce los idiomas cuyo paquete está instalado en Windows; si falta, la app avisa qué paquete instalar.
 
 ## Modelo de hilos
 
@@ -237,7 +237,7 @@ El OCR sigue el mismo camino: el atajo abre `capture-overlay`, el usuario elige 
 | `tikray-core` | Pruebas unitarias del orquestador con proveedores falsos: paralelismo, cancelación, errores |
 | `tikray-providers` y `-unofficial` | Servidor HTTP simulado (wiremock); en CI nunca se llama a APIs reales |
 | `tikray-storage` | SQLite en memoria y un directorio temporal para el TOML |
-| `tikray-platform-windows` | Mayormente pruebas manuales durante el prototipo |
+| `tikray-platform-windows` | Mayormente pruebas manuales en Windows 11 |
 
 CI en GitHub Actions sobre `windows-latest`: `cargo fmt --check`, `cargo clippy -- -D warnings` y `cargo test`.
 

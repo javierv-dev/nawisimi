@@ -68,5 +68,4 @@ Un id de proveedor no se renombra: está guardado en la configuración y el hist
 
 - **Commits:** Conventional Commits, prefijo en inglés y mensaje en español. Ejemplo: `feat: agrega el proveedor de DeepL`.
 - **Prefijos:** `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `ci`.
-- **Ramas:** `prefijo/descripcion-corta`. Ejemplo: `feat/proveedor-deepl`.
-- **Rama principal:** `main`.
+- **Ramas:** se trabaja directo en `main`, sin otras ramas.
