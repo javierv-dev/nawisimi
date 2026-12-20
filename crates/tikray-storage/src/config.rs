@@ -1,0 +1,892 @@
+//! `config.toml`: configuración sin secretos, en `%APPDATA%\tikray\`.
+//!
+//! La lectura es tolerante: un campo con un valor inválido (por ejemplo, un idioma que esta versión
+//! no conoce) no impide cargar el resto. Ese campo toma su valor por defecto y el problema se
+//! devuelve como [`ConfigWarning`] para que la app lo registre. Este crate no depende de `tracing`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use tikray_core::Lang;
+use tikray_core::settings_schema::SettingValue;
+use toml::{Table, Value};
+
+use crate::StorageError;
+use crate::paths::app_dir;
+
+const FILE_NAME: &str = "config.toml";
+
+/// Un temporal de `save` con más de esto es de un guardado que no terminó (corte de luz, cierre
+/// forzado). Un guardado en curso dura milisegundos, así que no se toca uno reciente.
+const STALE_TEMPORARY_AGE: Duration = Duration::from_secs(300);
+/// Intentos de renombrar el temporal sobre `config.toml`. En Windows el renombrado falla un
+/// instante si un antivirus o el indexador tienen el destino abierto.
+const PERSIST_ATTEMPTS: u32 = 3;
+const PERSIST_RETRY_DELAY: Duration = Duration::from_millis(50);
+
+const HEADER: &str = "# Configuración de Tikray.\n\
+# Las API keys no se guardan aquí: están en el Administrador de credenciales de Windows.\n\n";
+
+/// Configuración de la app. Las claves del TOML son los nombres de los campos (snake_case).
+///
+/// Debe haber un único `AppConfig` compartido por toda la app (por ejemplo, detrás de un
+/// `Mutex`): cada guardado escribe el archivo completo, así que dos copias que se guardan por
+/// separado se pisan los cambios.
+#[derive(Clone, PartialEq, Serialize)]
+pub struct AppConfig {
+    /// Idioma al que se traduce por defecto.
+    pub target_lang: Lang,
+    /// Destino cuando el texto ya está en `target_lang`. Si es igual a `target_lang` no se usa
+    /// (ver [`AppConfig::alternate`]).
+    pub alternate_lang: Lang,
+    /// Ids de proveedores de traducción activos, en el orden en que se muestran.
+    pub enabled_providers: Vec<String>,
+    /// URL del proxy HTTP, único y global: la app la entrega a los proveedores como `proxy_url`
+    /// antes de crearlos. No debe llevar usuario ni clave (este archivo no es un lugar seguro
+    /// para ellos): [`load_with_warnings`] avisa si los trae. Cuando se implemente, la clave del
+    /// proxy irá en el `SecretStore` (proveedor `proxy`, clave `password`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    pub shortcuts: Shortcuts,
+    /// Valores no secretos por proveedor: `[provider_settings.openai-compat]`. Los campos
+    /// `Secret` del esquema nunca llegan aquí (ver `secrets::save_settings`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_settings: BTreeMap<String, BTreeMap<String, ConfigValue>>,
+}
+
+/// A mano: el `proxy` puede llevar usuario y clave, y un valor de proveedor podría ser un secreto
+/// pegado a mano en el archivo.
+impl fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("target_lang", &self.target_lang)
+            .field("alternate_lang", &self.alternate_lang)
+            .field("enabled_providers", &self.enabled_providers)
+            .field("proxy", &self.proxy.as_deref().map(redact_proxy))
+            .field("shortcuts", &self.shortcuts)
+            .field("provider_settings", &self.provider_settings)
+            .finish()
+    }
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            target_lang: Lang::Spanish,
+            alternate_lang: Lang::English,
+            // La lista inicial la decide la app según los proveedores que incluya el binario.
+            enabled_providers: Vec::new(),
+            proxy: None,
+            shortcuts: Shortcuts::default(),
+            provider_settings: BTreeMap::new(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Destino alternativo para `TranslateRequest::alternate`; `None` si es igual al principal,
+    /// porque ese caso no cambiaría nada.
+    pub fn alternate(&self) -> Option<Lang> {
+        (self.alternate_lang != self.target_lang).then_some(self.alternate_lang)
+    }
+}
+
+/// Atajos globales, en texto (`"Alt+Shift+T"`). Aquí solo se guardan: la validez la comprueba
+/// `tikray-platform-windows` al registrarlos. Un texto vacío significa «sin atajo».
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Shortcuts {
+    pub open_window: String,
+    /// Traducir lo que el usuario escribe.
+    pub translate_input: String,
+    pub translate_selection: String,
+    /// Elegir una región de la pantalla y extraer su texto (OCR).
+    pub ocr_capture: String,
+    /// Elegir una región de la pantalla y traducir su texto.
+    pub translate_capture: String,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self {
+            open_window: "Alt+Shift+T".to_owned(),
+            translate_input: "Alt+Shift+A".to_owned(),
+            translate_selection: "Alt+Shift+D".to_owned(),
+            ocr_capture: "Alt+Shift+O".to_owned(),
+            translate_capture: "Alt+Shift+S".to_owned(),
+        }
+    }
+}
+
+/// Valor no secreto de un proveedor, tal como se escribe en TOML: texto, número o booleano.
+/// Un entero (`max_tokens = 512`) se lee como número.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ConfigValue {
+    Toggle(bool),
+    Number(f64),
+    Text(String),
+}
+
+/// A mano: un texto podría ser un secreto que alguien pegó en el archivo.
+impl fmt::Debug for ConfigValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Toggle(value) => write!(f, "Toggle({value})"),
+            Self::Number(value) => write!(f, "Number({value})"),
+            Self::Text(_) => f.write_str("Text(<oculto>)"),
+        }
+    }
+}
+
+impl ConfigValue {
+    /// Convierte un valor del esquema. Solo para valores que ya se sabe que no son secretos:
+    /// quien llama separa antes los secretos con `SettingsValues::split_secrets`.
+    pub(crate) fn from_setting(value: &SettingValue) -> Self {
+        match value {
+            SettingValue::Text(text) => Self::Text(text.clone()),
+            SettingValue::Number(number) => Self::Number(*number),
+            SettingValue::Toggle(toggle) => Self::Toggle(*toggle),
+        }
+    }
+
+    pub(crate) fn to_setting(&self) -> SettingValue {
+        match self {
+            Self::Text(text) => SettingValue::Text(text.clone()),
+            Self::Number(number) => SettingValue::Number(*number),
+            Self::Toggle(toggle) => SettingValue::Toggle(*toggle),
+        }
+    }
+
+    fn from_toml(value: Value) -> Option<Self> {
+        match value {
+            Value::String(text) => Some(Self::Text(text)),
+            Value::Boolean(toggle) => Some(Self::Toggle(toggle)),
+            Value::Float(number) => Some(Self::Number(number)),
+            // Los números de los esquemas son `f64`; un entero de configuración cabe de sobra.
+            Value::Integer(number) => Some(Self::Number(number as f64)),
+            Value::Datetime(_) | Value::Array(_) | Value::Table(_) => None,
+        }
+    }
+}
+
+/// Problema que se encontró al leer el archivo y que se resolvió con un valor por defecto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWarning {
+    /// Ruta de la clave, por ejemplo `shortcuts.ocr_capture`.
+    pub key: String,
+    pub message: String,
+}
+
+impl fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "config.toml, «{}»: {}", self.key, self.message)
+    }
+}
+
+/// Resultado de [`load_with_warnings`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedConfig {
+    pub config: AppConfig,
+    pub warnings: Vec<ConfigWarning>,
+}
+
+/// `%APPDATA%\tikray\config.toml`.
+pub fn default_path() -> Result<PathBuf, StorageError> {
+    Ok(app_dir()?.join(FILE_NAME))
+}
+
+/// Lee la configuración, descartando los avisos. Si el archivo no existe, devuelve los valores por
+/// defecto. Falla si el archivo no es TOML válido: ahí no hay nada que rescatar y la app debe
+/// decidir (por ejemplo, respaldarlo y empezar de cero).
+pub fn load(path: impl AsRef<Path>) -> Result<AppConfig, StorageError> {
+    load_with_warnings(path).map(|loaded| loaded.config)
+}
+
+/// Igual que [`load`], pero devuelve también los campos que se reemplazaron por su valor por
+/// defecto, para que la app los registre.
+pub fn load_with_warnings(path: impl AsRef<Path>) -> Result<LoadedConfig, StorageError> {
+    let path = path.as_ref();
+    remove_stale_temporaries(path);
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(LoadedConfig {
+                config: AppConfig::default(),
+                warnings: Vec::new(),
+            });
+        }
+        Err(error) => return Err(StorageError::io(path, error)),
+    };
+    // El Bloc de notas puede guardar con BOM y el parser de TOML no lo acepta.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let table: Table = text
+        .parse()
+        .map_err(|error| StorageError::toml_parse(text, &error))?;
+    let mut warnings = Vec::new();
+    let config = parse_config(table, &mut warnings);
+    Ok(LoadedConfig { config, warnings })
+}
+
+/// Guarda de forma atómica: escribe a un archivo temporal en la misma carpeta y lo renombra sobre
+/// el destino. Así un corte de luz o un cierre forzado no deja un `config.toml` a medias.
+pub fn save(config: &AppConfig, path: impl AsRef<Path>) -> Result<(), StorageError> {
+    let path = path.as_ref();
+    let text = format!("{HEADER}{}", toml::to_string_pretty(config)?);
+
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(dir).map_err(|error| StorageError::io(dir, error))?;
+
+    // El temporal va en la misma carpeta porque un renombrado entre volúmenes no es atómico.
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".config-")
+        .suffix(".tmp")
+        .tempfile_in(dir)
+        .map_err(|error| StorageError::io(dir, error))?;
+    temporary
+        .write_all(text.as_bytes())
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|error| StorageError::io(path, error))?;
+    // `persist` reemplaza el destino si ya existe. Si falla devuelve el temporal para reintentar;
+    // tras el último intento se suelta y se borra.
+    let mut attempt = 1;
+    loop {
+        match temporary.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) if attempt < PERSIST_ATTEMPTS => {
+                attempt += 1;
+                temporary = error.file;
+                thread::sleep(PERSIST_RETRY_DELAY);
+            }
+            Err(error) => return Err(StorageError::io(path, error.error)),
+        }
+    }
+}
+
+/// Borra los `.config-*.tmp` viejos que dejó un guardado interrumpido junto a `config_path`. Es un
+/// intento: cualquier fallo se ignora, porque la limpieza no debe impedir cargar la configuración.
+fn remove_stale_temporaries(config_path: &Path) {
+    let dir = match config_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with(".config-") && name.ends_with(".tmp")) {
+            continue;
+        }
+        let is_stale = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age >= STALE_TEMPORARY_AGE);
+        if is_stale {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Parte de `proxy` antes del `@` del usuario y la clave: `(prefijo, resto)`. `None` si la URL
+/// no lleva usuario. El prefijo es el esquema (`http://`), si lo hay.
+fn split_proxy_userinfo(proxy: &str) -> Option<(&str, &str)> {
+    let authority_start = proxy.find("://").map_or(0, |pos| pos + 3);
+    let tail = &proxy[authority_start..];
+    let authority_end = tail.find(['/', '?', '#']).unwrap_or(tail.len());
+    let at = tail[..authority_end].rfind('@')?;
+    Some((&proxy[..authority_start], &tail[at + 1..]))
+}
+
+/// El proxy sin usuario ni clave, para mostrarlo en `Debug`.
+fn redact_proxy(proxy: &str) -> String {
+    match split_proxy_userinfo(proxy) {
+        Some((scheme, rest)) => format!("{scheme}***@{rest}"),
+        None => proxy.to_owned(),
+    }
+}
+
+// --- Lectura tolerante ---------------------------------------------------------------------
+
+fn warn(warnings: &mut Vec<ConfigWarning>, key: &str, message: impl Into<String>) {
+    warnings.push(ConfigWarning {
+        key: key.to_owned(),
+        message: message.into(),
+    });
+}
+
+/// Quita `key` de la tabla y la convierte a `T`. Si no se puede, avisa y devuelve `None`.
+fn take<T: DeserializeOwned>(
+    table: &mut Table,
+    key: &str,
+    path: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<T> {
+    let value = table.remove(key)?;
+    match value.try_into::<T>() {
+        Ok(parsed) => Some(parsed),
+        Err(_) => {
+            // El mensaje de `toml` repite el valor (`unknown variant «x»`), y el valor podría ser
+            // un secreto pegado en el campo equivocado: el aviso solo dice que no sirve.
+            warn(warnings, path, "valor inválido; se usa el de por defecto");
+            None
+        }
+    }
+}
+
+fn warn_unknown_keys(table: Table, prefix: &str, warnings: &mut Vec<ConfigWarning>) {
+    for key in table.keys() {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        warn(warnings, &path, "clave desconocida; se ignora");
+    }
+}
+
+fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfig {
+    let defaults = AppConfig::default();
+
+    let target_lang = take(&mut table, "target_lang", "target_lang", warnings);
+    let alternate_lang = take(&mut table, "alternate_lang", "alternate_lang", warnings);
+    let providers: Option<Vec<String>> = take(
+        &mut table,
+        "enabled_providers",
+        "enabled_providers",
+        warnings,
+    );
+    let proxy: Option<String> = take(&mut table, "proxy", "proxy", warnings);
+
+    let shortcuts = match table.remove("shortcuts") {
+        Some(Value::Table(shortcuts)) => parse_shortcuts(shortcuts, warnings),
+        Some(_) => {
+            warn(
+                warnings,
+                "shortcuts",
+                "debe ser una tabla; se usan los de por defecto",
+            );
+            Shortcuts::default()
+        }
+        None => Shortcuts::default(),
+    };
+
+    let provider_settings = match table.remove("provider_settings") {
+        Some(Value::Table(providers)) => parse_provider_settings(providers, warnings),
+        Some(_) => {
+            warn(
+                warnings,
+                "provider_settings",
+                "debe ser una tabla; se ignora",
+            );
+            BTreeMap::new()
+        }
+        None => BTreeMap::new(),
+    };
+
+    warn_unknown_keys(table, "", warnings);
+
+    // Un proxy vacío es lo mismo que no tener proxy.
+    let proxy = proxy
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty());
+    if proxy
+        .as_deref()
+        .is_some_and(|url| split_proxy_userinfo(url).is_some())
+    {
+        warn(
+            warnings,
+            "proxy",
+            "la URL lleva usuario y clave, y este archivo no es un lugar seguro para ellos; \
+             quítalos (la clave del proxy irá en el almacén de secretos cuando se implemente)",
+        );
+    }
+
+    AppConfig {
+        target_lang: target_lang.unwrap_or(defaults.target_lang),
+        alternate_lang: alternate_lang.unwrap_or(defaults.alternate_lang),
+        enabled_providers: providers.map_or(defaults.enabled_providers, |ids| {
+            sanitize_provider_ids(ids, warnings)
+        }),
+        proxy,
+        shortcuts,
+        provider_settings,
+    }
+}
+
+fn parse_shortcuts(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> Shortcuts {
+    let defaults = Shortcuts::default();
+    let mut read = |key: &str, default: String| {
+        take::<String>(&mut table, key, &format!("shortcuts.{key}"), warnings)
+            .map(|text| text.trim().to_owned())
+            .unwrap_or(default)
+    };
+    let shortcuts = Shortcuts {
+        open_window: read("open_window", defaults.open_window),
+        translate_input: read("translate_input", defaults.translate_input),
+        translate_selection: read("translate_selection", defaults.translate_selection),
+        ocr_capture: read("ocr_capture", defaults.ocr_capture),
+        translate_capture: read("translate_capture", defaults.translate_capture),
+    };
+    warn_unknown_keys(table, "shortcuts", warnings);
+    shortcuts
+}
+
+/// Un id válido es kebab-case (`openai-compat`): es la clave en el TOML y en el Administrador de
+/// credenciales, así que no debe llevar caracteres que compliquen eso.
+pub(crate) fn is_valid_provider_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && !id.contains("--")
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn sanitize_provider_ids(ids: Vec<String>, warnings: &mut Vec<ConfigWarning>) -> Vec<String> {
+    let mut clean: Vec<String> = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !is_valid_provider_id(&id) {
+            warn(
+                warnings,
+                "enabled_providers",
+                format!("el id «{id}» no es kebab-case; se ignora"),
+            );
+        } else if !clean.contains(&id) {
+            clean.push(id);
+        }
+    }
+    clean
+}
+
+fn parse_provider_settings(
+    providers: Table,
+    warnings: &mut Vec<ConfigWarning>,
+) -> BTreeMap<String, BTreeMap<String, ConfigValue>> {
+    let mut result = BTreeMap::new();
+    for (id, section) in providers {
+        let path = format!("provider_settings.{id}");
+        if !is_valid_provider_id(&id) {
+            warn(
+                warnings,
+                &path,
+                "el id del proveedor no es kebab-case; se ignora",
+            );
+            continue;
+        }
+        let Value::Table(fields) = section else {
+            warn(warnings, &path, "debe ser una tabla; se ignora");
+            continue;
+        };
+        let mut values = BTreeMap::new();
+        for (key, value) in fields {
+            match ConfigValue::from_toml(value) {
+                Some(value) => {
+                    values.insert(key, value);
+                }
+                None => warn(
+                    warnings,
+                    &format!("{path}.{key}"),
+                    "solo se admite texto, número o booleano; se ignora",
+                ),
+            }
+        }
+        result.insert(id, values);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn sample() -> AppConfig {
+        let mut config = AppConfig {
+            target_lang: Lang::Japanese,
+            alternate_lang: Lang::ChineseTraditional,
+            enabled_providers: vec!["deepl".into(), "openai-compat".into()],
+            proxy: Some("http://127.0.0.1:7890".into()),
+            shortcuts: Shortcuts {
+                open_window: "Ctrl+Alt+T".into(),
+                translate_input: "Ctrl+Alt+A".into(),
+                translate_selection: "Ctrl+Alt+D".into(),
+                ocr_capture: String::new(),
+                translate_capture: "Ctrl+Alt+S".into(),
+            },
+            provider_settings: BTreeMap::new(),
+        };
+        config.provider_settings.insert(
+            "openai-compat".into(),
+            BTreeMap::from([
+                (
+                    "base_url".into(),
+                    ConfigValue::Text("http://localhost:1234/v1".into()),
+                ),
+                ("temperature".into(), ConfigValue::Number(0.3)),
+                ("max_tokens".into(), ConfigValue::Number(512.0)),
+                ("stream".into(), ConfigValue::Toggle(false)),
+            ]),
+        );
+        config
+    }
+
+    #[test]
+    fn round_trip_keeps_every_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tikray").join("config.toml");
+        let config = sample();
+        save(&config, &path).unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert_eq!(loaded.config, config);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn toml_keys_are_snake_case_and_languages_are_tags() {
+        let text = toml::to_string_pretty(&sample()).unwrap();
+        assert!(text.contains("target_lang = \"ja\""), "{text}");
+        assert!(text.contains("alternate_lang = \"zh-Hant\""), "{text}");
+        assert!(text.contains("[shortcuts]"), "{text}");
+        assert!(text.contains("[provider_settings.openai-compat]"), "{text}");
+        assert!(text.contains("stream = false"), "{text}");
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = load_with_warnings(dir.path().join("no-existe.toml")).unwrap();
+        assert_eq!(loaded.config, AppConfig::default());
+        assert!(loaded.warnings.is_empty());
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "target_lang = \"fr\"\n[shortcuts]\nopen_window = \"F9\"\n",
+        )
+        .unwrap();
+        let config = load(&path).unwrap();
+        assert_eq!(config.target_lang, Lang::French);
+        assert_eq!(config.alternate_lang, AppConfig::default().alternate_lang);
+        assert_eq!(config.shortcuts.open_window, "F9");
+        assert_eq!(
+            config.shortcuts.ocr_capture,
+            Shortcuts::default().ocr_capture
+        );
+    }
+
+    #[test]
+    fn bad_values_do_not_block_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            r#"
+target_lang = "klingon"
+alternate_lang = "de"
+future_option = true
+enabled_providers = ["deepl", "Bad_Id", "deepl", "openai-compat"]
+proxy = "  "
+
+[shortcuts]
+open_window = 5
+ocr_capture = "Alt+O"
+mystery = "x"
+
+[provider_settings.openai-compat]
+model = "gpt"
+list = [1, 2]
+retries = 3
+
+[provider_settings.Bad_Id]
+x = 1
+"#,
+        )
+        .unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        let config = loaded.config;
+        assert_eq!(config.target_lang, Lang::Spanish);
+        assert_eq!(config.alternate_lang, Lang::German);
+        assert_eq!(config.enabled_providers, ["deepl", "openai-compat"]);
+        assert_eq!(config.proxy, None);
+        assert_eq!(
+            config.shortcuts.open_window,
+            Shortcuts::default().open_window
+        );
+        assert_eq!(config.shortcuts.ocr_capture, "Alt+O");
+        let section = &config.provider_settings["openai-compat"];
+        assert_eq!(section["model"], ConfigValue::Text("gpt".into()));
+        assert_eq!(section["retries"], ConfigValue::Number(3.0));
+        assert!(!section.contains_key("list"));
+        assert!(!config.provider_settings.contains_key("Bad_Id"));
+
+        let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+        for expected in [
+            "target_lang",
+            "future_option",
+            "enabled_providers",
+            "shortcuts.open_window",
+            "shortcuts.mystery",
+            "provider_settings.openai-compat.list",
+            "provider_settings.Bad_Id",
+        ] {
+            assert!(
+                keys.contains(&expected),
+                "falta el aviso de {expected}: {keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn warnings_do_not_repeat_invalid_values_of_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "[provider_settings.deepl]\nsecret = [\"sk-12345\"]\n",
+        )
+        .unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert!(!format!("{:?}", loaded.warnings).contains("sk-12345"));
+    }
+
+    #[test]
+    fn broken_toml_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "target_lang = ").unwrap();
+        assert!(matches!(load(&path), Err(StorageError::TomlParse { .. })));
+    }
+
+    #[test]
+    fn toml_errors_never_repeat_the_file_text() {
+        // Cada caso es un archivo roto con un secreto pegado en distintos lugares.
+        let cases = [
+            "clave = sk-SECRETO-123\n",
+            "clave = \"SECRETO-123\n",
+            "clave = \"SECRETO-123\"\nclave = \"SECRETO-456\"\n",
+            "clave = 'SECRETO-123' otra\n",
+            "clave = 1SECRETO\n",
+            "\"SECRETO-123\" = \n",
+            "[SECRETO-123\n",
+            "a.SECRETO = 1\na = 2\n",
+            "[provider_settings.deepl]\napi_key = SECRETO-123\n",
+            "clave = [\"SECRETO-123\", \n",
+            "clave = {SECRETO = 1, SECRETO = 2}\n",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for text in cases {
+            fs::write(&path, text).unwrap();
+            let error = load(&path).unwrap_err();
+            assert!(matches!(error, StorageError::TomlParse { .. }), "{text}");
+            let shown = format!("{error} {error:?}");
+            assert!(!shown.contains("SECRETO"), "{text} -> {shown}");
+        }
+    }
+
+    #[test]
+    fn toml_errors_report_line_and_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "target_lang = \"fr\"\nproxy = \n").unwrap();
+        match load(&path).unwrap_err() {
+            StorageError::TomlParse { line, column, .. } => {
+                assert_eq!(line, 2, "línea");
+                assert!(column >= 1, "columna");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn debug_hides_proxy_credentials_and_text_values() {
+        let mut config = sample();
+        config.proxy = Some("http://pepe:clave-proxy@proxy.local:8080".into());
+        config.provider_settings.insert(
+            "deepl".into(),
+            BTreeMap::from([("base_url".into(), ConfigValue::Text("sk-pegada".into()))]),
+        );
+        let shown = format!("{config:?} {:?}", ConfigValue::Text("sk-pegada".into()));
+        for leaked in ["pepe", "clave-proxy", "sk-pegada"] {
+            assert!(!shown.contains(leaked), "{leaked} en {shown}");
+        }
+        // Lo demás sigue siendo útil para diagnosticar.
+        assert!(shown.contains("proxy.local:8080"), "{shown}");
+        assert!(shown.contains("Number(0.3)"), "{shown}");
+        assert!(!format!("{:?}", AppConfig::default()).contains("***"));
+    }
+
+    #[test]
+    fn warns_when_the_proxy_carries_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for proxy in [
+            "http://pepe:clave-proxy@proxy.local:8080",
+            "pepe:clave-proxy@proxy.local:8080",
+            "http://token-en-usuario@proxy.local",
+        ] {
+            fs::write(&path, format!("proxy = \"{proxy}\"\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            // El valor se conserva (la app decide) y el aviso no lo repite.
+            assert_eq!(loaded.config.proxy.as_deref(), Some(proxy));
+            let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+            assert_eq!(keys, ["proxy"], "{proxy}");
+            let shown = format!("{:?}", loaded.warnings);
+            assert!(
+                !shown.contains("clave-proxy") && !shown.contains("pepe"),
+                "{shown}"
+            );
+        }
+        // Un `@` fuera de la autoridad (en la ruta) no es un usuario.
+        fs::write(&path, "proxy = \"http://proxy.local:8080/a@b\"\n").unwrap();
+        assert!(load_with_warnings(&path).unwrap().warnings.is_empty());
+        fs::write(&path, "proxy = \"http://proxy.local:8080\"\n").unwrap();
+        assert!(load_with_warnings(&path).unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn warnings_do_not_repeat_invalid_top_level_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "target_lang = \"sk-SECRETO-123\"\n").unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert_eq!(loaded.warnings.len(), 1);
+        assert!(!format!("{:?}", loaded.warnings).contains("SECRETO"));
+    }
+
+    #[test]
+    fn stale_temporaries_are_removed_on_load_but_fresh_ones_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let old = dir.path().join(".config-viejo.tmp");
+        let fresh = dir.path().join(".config-reciente.tmp");
+        let unrelated = dir.path().join("notas.tmp");
+        for file in [&old, &fresh, &unrelated] {
+            fs::write(file, "x").unwrap();
+        }
+        let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(an_hour_ago)
+            .unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&unrelated)
+            .unwrap()
+            .set_modified(an_hour_ago)
+            .unwrap();
+
+        load(&path).unwrap();
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn save_retries_when_the_destination_is_briefly_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // Un directorio con el nombre del destino bloquea el renombrado hasta que se quita.
+        fs::create_dir(&path).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(20));
+                fs::remove_dir(&path).unwrap();
+            });
+            save(&sample(), &path).unwrap();
+        });
+        assert_eq!(load(&path).unwrap(), sample());
+    }
+
+    #[test]
+    fn accepts_a_utf8_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "\u{feff}target_lang = \"it\"\n").unwrap();
+        assert_eq!(load(&path).unwrap().target_lang, Lang::Italian);
+    }
+
+    #[test]
+    fn save_replaces_the_file_and_leaves_no_temporaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        save(&AppConfig::default(), &path).unwrap();
+        save(&sample(), &path).unwrap();
+        assert_eq!(load(&path).unwrap(), sample());
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["config.toml"]);
+    }
+
+    #[test]
+    fn failed_save_keeps_the_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        save(&sample(), &path).unwrap();
+        // Un directorio con el nombre del destino hace fallar el renombrado.
+        let blocked = dir.path().join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        assert!(save(&AppConfig::default(), &blocked).is_err());
+        assert_eq!(load(&path).unwrap(), sample());
+        let leftovers = fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp")
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn alternate_is_none_when_equal_to_target() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.alternate(), Some(Lang::English));
+        config.alternate_lang = config.target_lang;
+        assert_eq!(config.alternate(), None);
+    }
+
+    #[test]
+    fn provider_id_rules() {
+        for ok in ["deepl", "openai-compat", "windows-ocr", "edge-tts2"] {
+            assert!(is_valid_provider_id(ok), "{ok}");
+        }
+        for bad in ["", "-a", "a-", "a--b", "A", "a_b", "a b", "a/b"] {
+            assert!(!is_valid_provider_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn default_path_ends_with_tikray_config() {
+        if let Ok(path) = default_path() {
+            assert!(path.ends_with(Path::new("tikray").join("config.toml")));
+        }
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "tikray-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+directories.workspace = true
+keyring.workspace = true
+# `functions`: la búsqueda del historial registra su propia función de minúsculas Unicode.
+rusqlite = { workspace = true, features = ["bundled", "functions"] }
+serde.workspace = true
+# En producción, para el guardado atómico de config.toml (archivo temporal + renombrar).
+tempfile.workspace = true
+thiserror.workspace = true
+tikray-core.workspace = true
+toml.workspace = true

@@ -38,9 +38,9 @@ tikray-providers  tikray-providers  tikray-platform  tikray-storage
 | --- | --- | --- |
 | `tikray-core` | Tipos del dominio, contratos de proveedores, esquema de configuración y orquestador que consulta a los proveedores en paralelo | tokio (sync), tokio-util (cancelación), serde, thiserror, async-trait, whichlang (detección de idioma) |
 | `tikray-providers` | Proveedores oficiales: DeepL y uno compatible con OpenAI (con streaming SSE) | reqwest (rustls, stream), serde_json |
-| `tikray-providers-unofficial` | Proveedores no oficiales: Google web, Microsoft Edge, Edge TTS | reqwest, tokio-tungstenite (WebSocket de Edge TTS) |
-| `tikray-platform-windows` | Atajos globales, texto seleccionado, captura de pantalla, portapapeles, instancia única, OCR y voz de Windows, reproducción de audio | windows (windows-rs) |
-| `tikray-storage` | Configuración en TOML, API keys en el Administrador de credenciales, historial en SQLite | toml, serde, rusqlite, keyring, directories |
+| `tikray-providers-unofficial` | Proveedores no oficiales: Google web, Microsoft Edge, Edge TTS. Su protocolo cambia sin aviso: cada módulo dice de dónde sale y tiene una prueba `#[ignore]` contra el servicio real | reqwest, tokio-tungstenite (WebSocket de Edge TTS), uuid |
+| `tikray-platform-windows` | Atajos globales, texto seleccionado, captura de pantalla, portapapeles, instancia única, OCR y voz de Windows, reproducción de audio | windows (windows-rs), tokio (`spawn_blocking`) |
+| `tikray-storage` | Configuración en TOML, API keys en el Administrador de credenciales, historial en SQLite | toml, serde, rusqlite, keyring, directories, tempfile (guardado atómico) |
 | `tikray` | Interfaz en Slint, ventanas, bandeja, raíz de composición, actualizaciones, logging | slint, slint-build, tokio (runtime), velopack, tracing, anyhow |
 
 ## Estructura de carpetas
@@ -242,6 +242,10 @@ El OCR sigue el mismo camino: el atajo abre `capture-overlay`, el usuario elige 
 - **De tokio a la interfaz:** `slint::invoke_from_event_loop` o `Weak::upgrade_in_event_loop`.
 - **De la interfaz a tokio:** un `tokio::runtime::Handle` guardado en la app, con `handle.spawn(...)`.
 - **APIs async de WinRT** (OCR y voz de Windows): se esperan dentro de `spawn_blocking`, para no bloquear ni el hilo de Slint ni los de tokio.
+
+## Proxy
+
+Hay un solo proxy, global: `AppConfig.proxy`. La app lo pasa a cada proveedor como el valor `proxy_url` de sus `SettingsValues` antes de `build`; no es un campo de ningún esquema, así que nunca se guarda por proveedor. Las conexiones a `localhost` no pasan por el proxy (Ollama, LM Studio). El usuario y la clave del proxy no van en el `config.toml`: la clave irá en el Administrador de credenciales (proveedor `proxy`, clave `password`). El WebSocket de Edge TTS todavía no usa el proxy.
 
 ## Datos en disco
 
