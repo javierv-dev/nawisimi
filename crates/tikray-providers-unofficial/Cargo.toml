@@ -1,0 +1,23 @@
+[package]
+name = "tikray-providers-unofficial"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tikray-core.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+reqwest = { workspace = true, features = ["form", "query"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+wiremock.workspace = true
