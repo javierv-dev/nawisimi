@@ -15,3 +15,13 @@ pub fn read_hwnd(window: &slint::Window) -> Option<isize> {
         _ => None,
     }
 }
+
+/// Si las ventanas van en oscuro según la configuración. `Theme` es un global de Slint y cada
+/// ventana tiene su copia: cada vista llama esto al mostrarse y pone `Theme.dark`.
+pub fn is_dark() -> bool {
+    match crate::app::core().config().theme {
+        tikray_storage::ThemeMode::System => tikray_platform_windows::theme::system_prefers_dark(),
+        tikray_storage::ThemeMode::Light => false,
+        tikray_storage::ThemeMode::Dark => true,
+    }
+}

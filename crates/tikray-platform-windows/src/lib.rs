@@ -9,6 +9,7 @@ pub mod popup;
 pub mod selection;
 pub mod single_instance;
 pub mod speech;
+pub mod theme;
 
 /// Texto de un `HSTRING` de WinRT. windows-rs no lo muestra con `Display`; UTF-16 inválido se
 /// reemplaza en vez de fallar.

@@ -297,3 +297,7 @@ fn with_view(weak: &Weak<MainWindowView>, action: impl FnOnce(&Rc<MainWindowView
         action(&view);
     }
 }
+
+/// Avisa a la ventana principal que la configuración cambió (idiomas, servicios, tema). La llama
+/// la ventana de configuración después de guardar. Esqueleto: la completa la tarea A de H6.
+pub fn config_changed() {}
