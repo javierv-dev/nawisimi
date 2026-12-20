@@ -23,6 +23,15 @@ jobs:
       # Va antes del caché porque la clave del caché incluye la versión de rustc.
       - run: cargo --version
 
+      # Cargo.toml compila optimizadas las dependencias en debug para que la app sea fluida con
+      # `cargo run`. La CI no usa la app, solo compila y prueba: sin optimizar termina antes.
+      # La configuración de .cargo/config.toml tiene prioridad sobre la de Cargo.toml.
+      - name: Desactiva la optimización en debug
+        shell: bash
+        run: |
+          mkdir -p .cargo
+          printf '[profile.dev.package."*"]\nopt-level = 0\n\n[profile.dev.package.tikray-platform-windows]\nopt-level = 0\n' > .cargo/config.toml
+
       - uses: Swatinem/rust-cache@v2
 
       - run: cargo fmt --all --check
