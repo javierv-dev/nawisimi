@@ -186,15 +186,15 @@ impl MainWindowView {
         Ok(view)
     }
 
-    /// Muestra la ventana junto al cursor. Con `take_focus == false`, la app de origen conserva el
+    /// Muestra la ventana centrada en el monitor del cursor. Con `take_focus == false`, la app de origen conserva el
     /// foco y su selección.
-    pub fn show_at_cursor(self: &Rc<Self>, take_focus: bool) {
+    pub fn show_centered(self: &Rc<Self>, take_focus: bool) {
         if let Some(monitor) = popup::cursor_monitor() {
             let size = (
                 (LOGICAL_SIZE.0 * monitor.scale) as i32,
                 (LOGICAL_SIZE.1 * monitor.scale) as i32,
             );
-            let (x, y) = popup::popup_origin(monitor.cursor, size, monitor.work_area);
+            let (x, y) = popup::centered_origin(size, monitor.work_area);
             self.ui.window().set_position(PhysicalPosition::new(x, y));
         }
         self.takes_focus.set(take_focus);
@@ -248,7 +248,7 @@ impl MainWindowView {
             }
             None => self.show_empty(notice),
         }
-        self.show_at_cursor(false);
+        self.show_centered(false);
     }
 
     /// Abre la ventana sin foco con el texto del OCR en la entrada, traducido. El aviso dice si el
@@ -269,7 +269,7 @@ impl MainWindowView {
             }
             None => self.show_empty(notice),
         }
-        self.show_at_cursor(false);
+        self.show_centered(false);
     }
 
     fn show_empty(&self, notice: Notice) {
@@ -1009,7 +1009,7 @@ fn probe_step(
     next: impl FnOnce(&Rc<MainWindowView>) + 'static,
 ) {
     let previous = popup::foreground_window().0;
-    view.show_at_cursor(take_focus);
+    view.show_centered(take_focus);
     let view = view.clone();
     Timer::single_shot(Duration::from_millis(700), move || {
         report(label, previous, &view);

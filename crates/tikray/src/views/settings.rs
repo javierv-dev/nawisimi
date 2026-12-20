@@ -638,9 +638,31 @@ fn present(provider_id: Option<&str>) {
     }
 }
 
-/// Trae una ventana de Slint al frente: la crea sin activarla y sin ícono en la barra de tareas
-/// (ajustes de `main.rs` pensados para la ventana principal), así que aquí se corrigen.
-pub(super) fn bring_to_front<C: ComponentHandle + 'static>(ui: &C) {
+/// Muestra una ventana de Slint centrada (si estaba oculta) y la trae al frente. `main.rs` la crea
+/// sin activarla y sin ícono en la barra de tareas (ajustes pensados para la ventana principal),
+/// así que aquí se corrigen.
+pub(super) fn show_and_focus<C: ComponentHandle + 'static>(
+    ui: &C,
+) -> Result<(), slint::PlatformError> {
+    let was_visible = ui.window().is_visible();
+    if !was_visible {
+        super::center_on_cursor_monitor(ui.window());
+    }
+    ui.show()?;
+    bring_to_front(ui);
+    if !was_visible {
+        // La primera vez el tamaño se conoce recién después de `show`.
+        let weak = ui.as_weak();
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(ui) = weak.upgrade() {
+                super::center_on_cursor_monitor(ui.window());
+            }
+        });
+    }
+    Ok(())
+}
+
+fn bring_to_front<C: ComponentHandle + 'static>(ui: &C) {
     fn focus(window: &slint::Window) {
         window.with_winit_window(|window| {
             window.set_skip_taskbar(false);
@@ -780,11 +802,9 @@ impl SettingsView {
         self.ui
             .global::<crate::ui::Theme>()
             .set_dark(super::is_dark());
-        if let Err(error) = self.ui.show() {
+        if let Err(error) = show_and_focus(&self.ui) {
             eprintln!("no se pudo mostrar la configuración: {error}");
-            return;
         }
-        bring_to_front(&self.ui);
     }
 
     fn refresh_all(&self) {

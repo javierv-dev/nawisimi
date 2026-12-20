@@ -26,3 +26,22 @@ pub fn is_dark() -> bool {
         tikray_storage::ThemeMode::Dark => true,
     }
 }
+
+/// Centra una ventana en el monitor del cursor. Solo al abrirla: si ya está visible, el usuario
+/// pudo moverla. Antes de mostrarla por primera vez Slint aún no conoce su tamaño (0x0); en ese
+/// caso no hace nada y la vista vuelve a llamar después del primer `show`.
+pub fn center_on_cursor_monitor(window: &slint::Window) {
+    let size = window.size();
+    if size.width == 0 || size.height == 0 {
+        return;
+    }
+    let Some(monitor) = tikray_platform_windows::popup::cursor_monitor() else {
+        return;
+    };
+    let size = (
+        i32::try_from(size.width).unwrap_or(i32::MAX),
+        i32::try_from(size.height).unwrap_or(i32::MAX),
+    );
+    let (x, y) = tikray_platform_windows::popup::centered_origin(size, monitor.work_area);
+    window.set_position(slint::PhysicalPosition::new(x, y));
+}

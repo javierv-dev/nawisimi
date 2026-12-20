@@ -103,11 +103,9 @@ impl HistoryView {
         self.ui
             .global::<crate::ui::Theme>()
             .set_dark(super::is_dark());
-        if let Err(error) = self.ui.show() {
+        if let Err(error) = super::settings::show_and_focus(&self.ui) {
             eprintln!("no se pudo mostrar el historial: {error}");
-            return;
         }
-        super::settings::bring_to_front(&self.ui);
     }
 
     /// Vuelve a leer la lista según la búsqueda y el filtro actuales.

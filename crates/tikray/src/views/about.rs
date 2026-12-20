@@ -29,11 +29,9 @@ pub fn open() {
     window
         .global::<crate::ui::Theme>()
         .set_dark(super::is_dark());
-    if let Err(error) = window.show() {
+    if let Err(error) = super::settings::show_and_focus(&*window) {
         eprintln!("no se pudo mostrar «Acerca de»: {error}");
-        return;
     }
-    super::settings::bring_to_front(&*window);
 }
 
 /// Actualiza el tema de la ventana si está abierta.

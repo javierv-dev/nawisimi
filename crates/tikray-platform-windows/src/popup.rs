@@ -1,4 +1,4 @@
-//! Ventana emergente junto al cursor, que puede mostrarse sin robar el foco.
+//! Ventana emergente en el monitor del cursor, que puede mostrarse sin robar el foco.
 //!
 //! Slint muestra sus ventanas con `ShowWindow(SW_SHOW)`, que activa la ventana. Para que la app de
 //! origen conserve el foco (y su selección), aquí se muestran y ocultan con Win32 directamente.
@@ -15,9 +15,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
 };
-
-/// Distancia entre el cursor y la esquina de la ventana, para no taparlo.
-const CURSOR_GAP: i32 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -85,23 +82,13 @@ pub fn cursor_monitor() -> Option<CursorMonitor> {
     })
 }
 
-/// Esquina superior izquierda de la ventana: abajo a la derecha del cursor. Si no cabe, se pasa al
-/// otro lado del cursor, y al final se ajusta para quedar dentro del área de trabajo.
-pub fn popup_origin(cursor: (i32, i32), size: (i32, i32), work: Rect) -> (i32, i32) {
-    let (cx, cy) = cursor;
+/// Esquina superior izquierda para centrar la ventana en el área de trabajo (el monitor del
+/// cursor, sin la barra de tareas). Si no cabe, gana el borde superior izquierdo.
+pub fn centered_origin(size: (i32, i32), work: Rect) -> (i32, i32) {
     let (width, height) = size;
-    let mut x = cx + CURSOR_GAP;
-    if x + width > work.right {
-        x = cx - CURSOR_GAP - width;
-    }
-    let mut y = cy + CURSOR_GAP;
-    if y + height > work.bottom {
-        y = cy - CURSOR_GAP - height;
-    }
-    // Si la ventana es más grande que el área, gana el borde superior izquierdo.
-    x = x.min(work.right - width).max(work.left);
-    y = y.min(work.bottom - height).max(work.top);
-    (x, y)
+    let x = work.left + (work.right - work.left - width) / 2;
+    let y = work.top + (work.bottom - work.top - height) / 2;
+    (x.max(work.left), y.max(work.top))
 }
 
 fn hwnd(raw: isize) -> HWND {
@@ -178,29 +165,23 @@ mod tests {
     };
 
     #[test]
-    fn below_right_of_cursor_when_it_fits() {
-        assert_eq!(popup_origin((100, 100), (400, 300), WORK), (112, 112));
+    fn centers_in_the_work_area() {
+        assert_eq!(centered_origin((400, 300), WORK), (760, 370));
     }
 
     #[test]
-    fn flips_to_the_other_side_near_the_bottom_right_corner() {
-        assert_eq!(popup_origin((1900, 1000), (400, 300), WORK), (1488, 688));
-    }
-
-    #[test]
-    fn stays_inside_the_work_area_of_a_second_monitor() {
+    fn centers_on_a_second_monitor() {
         let second = Rect {
             left: 1920,
             top: -200,
             right: 3840,
             bottom: 880,
         };
-        assert_eq!(popup_origin((1925, -195), (400, 300), second), (1937, -183));
-        assert_eq!(popup_origin((3830, 870), (400, 300), second), (3418, 558));
+        assert_eq!(centered_origin((400, 300), second), (2680, 190));
     }
 
     #[test]
     fn larger_than_the_work_area_keeps_the_top_left_corner_visible() {
-        assert_eq!(popup_origin((500, 500), (2500, 1200), WORK), (0, 0));
+        assert_eq!(centered_origin((2500, 1200), WORK), (0, 0));
     }
 }
