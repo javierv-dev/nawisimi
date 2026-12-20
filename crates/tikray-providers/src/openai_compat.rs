@@ -2,14 +2,108 @@
 //! OpenRouter, DeepSeek, Ollama, LM Studio… La respuesta llega en streaming (SSE).
 
 use std::fmt;
+use std::sync::Arc;
 
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
-use tikray_core::{DeltaSink, ProviderError, TranslateProvider, TranslateRequest};
+use tikray_core::settings_schema::{FieldKind, SettingsField, SettingsSchema, SettingsValues};
+use tikray_core::{
+    DeltaSink, ProviderDescriptor, ProviderError, TranslateProvider, TranslateRequest,
+};
 
-use crate::http::{self, network_error};
+use crate::http::{self, check_http_url, network_error, redact, safe_excerpt};
 use crate::sse::{self, LineBuffer};
+
+/// Servidor por defecto del formulario: el de OpenAI.
+pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+
+/// Además de los campos del esquema, `build` lee la clave `proxy_url` de los valores si está. No
+/// forma parte del esquema a propósito: el proxy es uno solo para toda la app (`AppConfig.proxy`),
+/// y un campo `Url` del esquema se guardaría en claro en el `config.toml`, con su usuario y clave.
+/// La app inyecta `proxy_url` desde `AppConfig.proxy` en los valores antes de llamar a `build`.
+pub const DESCRIPTOR: ProviderDescriptor<dyn TranslateProvider> = ProviderDescriptor {
+    id: "openai-compat",
+    display_name: "OpenAI-compatible",
+    settings_schema: schema,
+    build,
+};
+
+fn schema() -> SettingsSchema {
+    SettingsSchema {
+        fields: vec![
+            SettingsField {
+                key: "base_url",
+                label: "Base URL",
+                kind: FieldKind::Url {
+                    default: Some(DEFAULT_BASE_URL.into()),
+                },
+                required: true,
+            },
+            SettingsField {
+                key: "model",
+                label: "Model",
+                kind: FieldKind::Text { default: None },
+                required: true,
+            },
+            // Opcional: los servidores locales (Ollama, LM Studio) no la piden.
+            SettingsField {
+                key: "api_key",
+                label: "API key",
+                kind: FieldKind::Secret,
+                required: false,
+            },
+            // Es `Text` y no `Number` porque un `Number` siempre tiene un valor por defecto y
+            // se enviaría siempre; algunos modelos (los de razonamiento) rechazan `temperature`.
+            SettingsField {
+                key: "temperature",
+                label: "Temperature (0 to 2, empty = server default)",
+                kind: FieldKind::Text { default: None },
+                required: false,
+            },
+            SettingsField {
+                key: "system_prompt",
+                label: "System prompt (optional; {target}, {alternate} and {source} are replaced)",
+                kind: FieldKind::Text { default: None },
+                required: false,
+            },
+        ],
+    }
+}
+
+fn build(values: &SettingsValues) -> Result<Arc<dyn TranslateProvider>, ProviderError> {
+    let schema = schema();
+    let values = SettingsValues::with_defaults(
+        &schema,
+        values
+            .iter()
+            .map(|(key, value)| (key.to_owned(), value.clone())),
+    );
+    crate::ensure_complete(&values, &schema)?;
+
+    let config = OpenAiCompatConfig {
+        base_url: values.text("base_url").unwrap_or(DEFAULT_BASE_URL).into(),
+        model: values.text("model").unwrap_or_default().into(),
+        api_key: values.text("api_key").map(Into::into),
+    };
+    let options = OpenAiCompatOptions {
+        temperature: parse_temperature(values.text("temperature"))?,
+        system_prompt: values.text("system_prompt").map(Into::into),
+        proxy_url: values.text("proxy_url").map(Into::into),
+    };
+    Ok(Arc::new(OpenAiCompat::with_options(config, options)?))
+}
+
+/// Acepta `0.3` y `0,3`: en el teclado de un hispanohablante la coma es el separador decimal.
+fn parse_temperature(text: Option<&str>) -> Result<Option<f64>, ProviderError> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    text.replace(',', ".")
+        .parse::<f64>()
+        .map(Some)
+        .map_err(|_| ProviderError::Config("«temperature» debe ser un número".into()))
+}
 
 #[derive(Clone)]
 pub struct OpenAiCompatConfig {
@@ -24,10 +118,11 @@ pub struct OpenAiCompatConfig {
 impl fmt::Debug for OpenAiCompatConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenAiCompatConfig")
-            // Sin la consulta: algunas pasarelas llevan la key ahí (`?api-key=`).
+            // Sin la consulta (algunas pasarelas llevan la key ahí: `?api-key=`) y sin el usuario
+            // y la clave de la URL.
             .field(
                 "base_url",
-                &self.base_url.split('?').next().unwrap_or_default(),
+                &redact(self.base_url.split('?').next().unwrap_or_default(), &[]),
             )
             .field("model", &self.model)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redactada>"))
@@ -35,22 +130,78 @@ impl fmt::Debug for OpenAiCompatConfig {
     }
 }
 
+/// Ajustes opcionales. Van aparte de `OpenAiCompatConfig` para no romper a quien ya construye esa
+/// estructura con sus tres campos.
+#[derive(Clone, Default)]
+pub struct OpenAiCompatOptions {
+    /// Entre 0 y 2. `None` deja el valor del servidor, que es lo que piden los modelos que no
+    /// admiten el parámetro.
+    pub temperature: Option<f64>,
+    /// Reemplaza al prompt de sistema de por defecto. Admite `{target}`, `{alternate}` y `{source}`
+    /// (nombres de idioma en inglés). Si no menciona `{target}`, el modelo no sabrá a qué idioma
+    /// traducir: es responsabilidad de quien lo escribe.
+    pub system_prompt: Option<String>,
+    /// Proxy global de la app (`AppConfig.proxy`). Las peticiones a `localhost` no lo usan: un
+    /// servidor local (Ollama) no es alcanzable desde él. Ver `http::client`.
+    pub proxy_url: Option<String>,
+}
+
+/// A mano: la URL del proxy puede llevar usuario y clave.
+impl fmt::Debug for OpenAiCompatOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenAiCompatOptions")
+            .field("temperature", &self.temperature)
+            .field(
+                "system_prompt_chars",
+                &self.system_prompt.as_ref().map(|p| p.chars().count()),
+            )
+            .field(
+                "proxy_url",
+                &self.proxy_url.as_deref().map(|url| redact(url, &[])),
+            )
+            .finish()
+    }
+}
+
 pub struct OpenAiCompat {
     client: reqwest::Client,
     config: OpenAiCompatConfig,
+    options: OpenAiCompatOptions,
     display_name: String,
 }
 
 impl OpenAiCompat {
     pub fn new(config: OpenAiCompatConfig) -> Result<Self, ProviderError> {
+        Self::with_options(config, OpenAiCompatOptions::default())
+    }
+
+    pub fn with_options(
+        config: OpenAiCompatConfig,
+        options: OpenAiCompatOptions,
+    ) -> Result<Self, ProviderError> {
         if config.base_url.trim().is_empty() || config.model.trim().is_empty() {
             return Err(ProviderError::Config("faltan la URL o el modelo".into()));
         }
+        check_http_url(&config.base_url, "base_url")?;
+        if options
+            .temperature
+            .is_some_and(|value| !(0.0..=2.0).contains(&value))
+        {
+            return Err(ProviderError::Config(
+                "«temperature» debe estar entre 0 y 2".into(),
+            ));
+        }
         Ok(Self {
-            client: http::client()?,
+            client: http::client(options.proxy_url.as_deref())?,
             display_name: config.model.clone(),
             config,
+            options,
         })
+    }
+
+    /// Valores que no deben aparecer en ningún mensaje de error.
+    fn secrets(&self) -> Vec<&str> {
+        self.config.api_key.iter().map(String::as_str).collect()
     }
 
     fn endpoint(&self) -> String {
@@ -69,8 +220,30 @@ impl fmt::Debug for OpenAiCompat {
     }
 }
 
-/// Instrucciones del modelo. En inglés porque los modelos las siguen mejor que en otros idiomas.
-fn system_prompt(request: &TranslateRequest) -> String {
+/// Instrucciones del modelo: las del usuario, si las escribió, o las de por defecto.
+fn system_prompt(request: &TranslateRequest, custom: Option<&str>) -> String {
+    let Some(custom) = custom else {
+        return default_system_prompt(request);
+    };
+    let target = request.target.english_name();
+    custom
+        .replace("{target}", target)
+        // Sin idioma alternativo, `{alternate}` vale lo mismo que `{target}`: la frase sigue
+        // teniendo sentido.
+        .replace(
+            "{alternate}",
+            request.alternate.map_or(target, |lang| lang.english_name()),
+        )
+        .replace(
+            "{source}",
+            request
+                .source
+                .map_or("its original language", |lang| lang.english_name()),
+        )
+}
+
+/// En inglés porque los modelos las siguen mejor que en otros idiomas.
+fn default_system_prompt(request: &TranslateRequest) -> String {
     let target = request.target.english_name();
     let mut prompt =
         format!("You are a translation engine. Translate the user's text into {target}.");
@@ -101,10 +274,12 @@ struct Chunk {
 
 #[derive(Deserialize)]
 struct Choice {
+    // El último fragmento de algunos servidores trae solo `finish_reason`, sin `delta`.
+    #[serde(default)]
     delta: Delta,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Delta {
     content: Option<String>,
 }
@@ -129,24 +304,39 @@ impl TranslateProvider for OpenAiCompat {
         &self.display_name
     }
 
+    /// Un modelo de lenguaje traduce cualquier idioma, incluso sin soporte oficial.
+    fn supports(&self, _lang: tikray_core::Lang) -> bool {
+        true
+    }
+
     async fn translate(
         &self,
         request: &TranslateRequest,
         deltas: &DeltaSink,
     ) -> Result<String, ProviderError> {
-        let body = json!({
+        let mut body = json!({
             "model": self.config.model,
             "stream": true,
             "messages": [
-                { "role": "system", "content": system_prompt(request) },
+                {
+                    "role": "system",
+                    "content": system_prompt(request, self.options.system_prompt.as_deref()),
+                },
                 { "role": "user", "content": request.text },
             ],
         });
+        if let Some(temperature) = self.options.temperature {
+            body["temperature"] = json!(temperature);
+        }
+        let secrets = self.secrets();
         let mut builder = self.client.post(self.endpoint()).json(&body);
         if let Some(key) = &self.config.api_key {
             builder = builder.bearer_auth(key);
         }
-        let response = builder.send().await.map_err(network_error)?;
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| network_error(error, &secrets))?;
 
         let status = response.status();
         if !status.is_success() {
@@ -157,46 +347,178 @@ impl TranslateProvider for OpenAiCompat {
                     let text = response.text().await.unwrap_or_default();
                     ProviderError::Api {
                         status: code,
-                        message: error_message(&text),
+                        message: safe_excerpt(&error_message(&text), &secrets, 200),
                     }
                 }
             });
         }
 
-        let mut text = String::new();
+        let mut stream_state = StreamState::default();
         let mut lines = LineBuffer::default();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(network_error)?;
+            let chunk = chunk.map_err(|error| network_error(error, &secrets))?;
             for line in lines.push(&chunk) {
-                let Some(data) = sse::data(&line) else {
-                    continue;
-                };
-                if data == "[DONE]" {
-                    return finish(text);
-                }
-                let chunk: Chunk = serde_json::from_str(data)
-                    .map_err(|error| ProviderError::InvalidResponse(error.to_string()))?;
-                if let Some(error) = chunk.error {
-                    return Err(ProviderError::Api {
-                        status: status.as_u16(),
-                        message: error.message,
-                    });
-                }
-                if let Some(content) = chunk
-                    .choices
-                    .into_iter()
-                    .next()
-                    .and_then(|choice| choice.delta.content)
-                    .filter(|content| !content.is_empty())
-                {
-                    text.push_str(&content);
-                    deltas.send(content);
+                if stream_state.handle_line(&line, status.as_u16(), &secrets, deltas)? {
+                    return stream_state.finish(deltas);
                 }
             }
         }
-        // Algunos servidores cierran sin enviar [DONE].
-        finish(text)
+        // Algunos servidores cierran sin `[DONE]` y sin terminar la última línea: no se pierde.
+        if let Some(line) = lines.finish() {
+            stream_state.handle_line(&line, status.as_u16(), &secrets, deltas)?;
+        }
+        stream_state.finish(deltas)
+    }
+}
+
+/// Lo que se va juntando mientras llega la respuesta.
+#[derive(Default)]
+struct StreamState {
+    text: String,
+    think: ThinkFilter,
+}
+
+impl StreamState {
+    /// Procesa una línea del stream. `true` si era `[DONE]`.
+    fn handle_line(
+        &mut self,
+        line: &str,
+        status: u16,
+        secrets: &[&str],
+        deltas: &DeltaSink,
+    ) -> Result<bool, ProviderError> {
+        let Some(data) = sse::data(line) else {
+            return Ok(false);
+        };
+        if data == "[DONE]" {
+            return Ok(true);
+        }
+        // El error de serde puede citar un trozo del texto recibido: pasa por el redactor.
+        let chunk: Chunk = serde_json::from_str(data).map_err(|error| {
+            ProviderError::InvalidResponse(safe_excerpt(&error.to_string(), secrets, 200))
+        })?;
+        if let Some(error) = chunk.error {
+            return Err(ProviderError::Api {
+                status,
+                message: safe_excerpt(&error.message, secrets, 200),
+            });
+        }
+        if let Some(content) = chunk
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|choice| choice.delta.content)
+        {
+            let visible = self.think.push(&content);
+            self.emit(visible, deltas);
+        }
+        Ok(false)
+    }
+
+    fn emit(&mut self, visible: String, deltas: &DeltaSink) {
+        if !visible.is_empty() {
+            self.text.push_str(&visible);
+            deltas.send(visible);
+        }
+    }
+
+    /// Cierra el stream: entrega lo que el filtro retenía y valida que haya texto.
+    fn finish(mut self, deltas: &DeltaSink) -> Result<String, ProviderError> {
+        let rest = self.think.finish();
+        self.emit(rest, deltas);
+        finish(self.text)
+    }
+}
+
+/// Oculta un bloque `<think>…</think>` al comienzo de la respuesta. Los modelos de razonamiento
+/// (DeepSeek-R1, Qwen3…) escriben ahí su razonamiento antes de la traducción, y no es parte de ella.
+/// Solo se quita si abre la respuesta: un `<think>` en medio es texto del usuario. El filtro
+/// trabaja sobre el stream, así que lo que se envía como fragmentos coincide con el texto final.
+#[derive(Default)]
+struct ThinkFilter {
+    state: ThinkState,
+    /// Lo que todavía no se sabe si es visible: el comienzo de la respuesta mientras no se puede
+    /// distinguir de `<think>`, o el final de un bloque que podría ser el comienzo de `</think>`.
+    held: String,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum ThinkState {
+    /// Aún no hay suficiente texto para saber si la respuesta empieza con `<think>`.
+    #[default]
+    Undecided,
+    /// Dentro del bloque: se descarta todo hasta `</think>`.
+    Inside,
+    /// Tras `</think>`: se descartan los saltos de línea que separan el bloque de la respuesta.
+    SkippingBlanks,
+    Passing,
+}
+
+const THINK_OPEN: &str = "<think>";
+const THINK_CLOSE: &str = "</think>";
+
+impl ThinkFilter {
+    /// Recibe un fragmento y devuelve la parte visible (puede ser vacía).
+    fn push(&mut self, content: &str) -> String {
+        match self.state {
+            ThinkState::Passing => content.to_owned(),
+            ThinkState::SkippingBlanks => self.skip_blanks(content),
+            ThinkState::Inside => {
+                self.held.push_str(content);
+                self.look_for_close()
+            }
+            ThinkState::Undecided => {
+                self.held.push_str(content);
+                let trimmed = self.held.trim_start();
+                if let Some(inside) = trimmed.strip_prefix(THINK_OPEN) {
+                    self.held = inside.to_owned();
+                    self.state = ThinkState::Inside;
+                    return self.look_for_close();
+                }
+                if trimmed.is_empty() || THINK_OPEN.starts_with(trimmed) {
+                    // Todavía puede llegar `<think>`: no se sabe.
+                    return String::new();
+                }
+                self.state = ThinkState::Passing;
+                std::mem::take(&mut self.held)
+            }
+        }
+    }
+
+    /// El stream terminó: lo que se retenía sin decidir era texto normal (por ejemplo, «<th»). Un
+    /// bloque sin cerrar se descarta entero.
+    fn finish(&mut self) -> String {
+        match self.state {
+            ThinkState::Undecided => std::mem::take(&mut self.held),
+            _ => String::new(),
+        }
+    }
+
+    fn look_for_close(&mut self) -> String {
+        if let Some(pos) = self.held.find(THINK_CLOSE) {
+            let rest = self.held[pos + THINK_CLOSE.len()..].to_owned();
+            self.held.clear();
+            self.state = ThinkState::SkippingBlanks;
+            return self.skip_blanks(&rest);
+        }
+        // Se conserva solo la cola que podría ser el comienzo de `</think>`, cortada en un límite
+        // de carácter.
+        let keep_from = self.held.len().saturating_sub(THINK_CLOSE.len() - 1);
+        let keep_from = (keep_from..=self.held.len())
+            .find(|&index| self.held.is_char_boundary(index))
+            .unwrap_or(self.held.len());
+        self.held.drain(..keep_from);
+        String::new()
+    }
+
+    fn skip_blanks(&mut self, content: &str) -> String {
+        let rest = content.trim_start();
+        if rest.is_empty() {
+            return String::new();
+        }
+        self.state = ThinkState::Passing;
+        rest.to_owned()
     }
 }
 
@@ -209,11 +531,12 @@ fn finish(text: String) -> Result<String, ProviderError> {
     Ok(text)
 }
 
-/// El mensaje del cuerpo de error (`{"error": {"message": ...}}`), o el cuerpo recortado.
+/// El mensaje del cuerpo de error (`{"error": {"message": ...}}`), o el cuerpo tal cual. Quien lo
+/// llama lo redacta y lo recorta.
 fn error_message(body: &str) -> String {
     match serde_json::from_str::<ErrorBody>(body) {
         Ok(parsed) => parsed.error.message,
-        Err(_) => body.chars().take(200).collect(),
+        Err(_) => body.to_owned(),
     }
 }
 
@@ -331,6 +654,131 @@ mod tests {
         assert!(matches!(result, Err(ProviderError::InvalidResponse(_))));
     }
 
+    /// Un cuerpo SSE ya armado: cada trozo es un `data:` con ese contenido.
+    fn sse_chunks(parts: &[&str]) -> Vec<String> {
+        parts
+            .iter()
+            .map(|part| {
+                format!(
+                    "data: {}\n\n",
+                    json!({ "choices": [{ "delta": { "content": part } }] })
+                )
+            })
+            .collect()
+    }
+
+    async fn translate_body(body: String) -> (Result<String, ProviderError>, Vec<String>) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        run(&provider(&server, None)).await
+    }
+
+    #[tokio::test]
+    async fn the_last_data_line_without_a_newline_is_not_lost() {
+        // El servidor cierra sin `[DONE]` y sin el `\n` final de la última línea.
+        let mut body = sse_chunks(&["Hola", " mun"]).concat();
+        let last = json!({ "choices": [{ "delta": { "content": "do" } }] });
+        body.push_str(&format!("data: {last}"));
+        let (result, deltas) = translate_body(body).await;
+        assert_eq!(result.unwrap(), "Hola mundo");
+        assert_eq!(deltas, ["Hola", " mun", "do"]);
+
+        // También cuando la última línea es el `[DONE]`.
+        let mut body = sse_chunks(&["Hola"]).concat();
+        body.push_str("data: [DONE]");
+        assert_eq!(translate_body(body).await.0.unwrap(), "Hola");
+    }
+
+    #[tokio::test]
+    async fn a_chunk_with_only_finish_reason_is_accepted() {
+        let mut body = sse_chunks(&["Hola"]).concat();
+        body.push_str("data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}\n\n");
+        body.push_str("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n");
+        body.push_str("data: [DONE]\n\n");
+        let (result, deltas) = translate_body(body).await;
+        assert_eq!(result.unwrap(), "Hola");
+        assert_eq!(deltas, ["Hola"]);
+    }
+
+    #[tokio::test]
+    async fn a_leading_think_block_is_removed_from_deltas_and_result() {
+        // El bloque y sus etiquetas llegan partidos en trozos arbitrarios.
+        let parts = [
+            "<th",
+            "ink>razon",
+            "ando…</thi",
+            "nk>\n",
+            "\nHola",
+            " mundo",
+        ];
+        let mut body = sse_chunks(&parts).concat();
+        body.push_str("data: [DONE]\n\n");
+        let (result, deltas) = translate_body(body).await;
+        assert_eq!(result.unwrap(), "Hola mundo");
+        assert_eq!(deltas, ["Hola", " mundo"]);
+    }
+
+    #[tokio::test]
+    async fn an_unclosed_think_block_is_not_a_translation() {
+        let mut body = sse_chunks(&["<think>sigo pensando"]).concat();
+        body.push_str("data: [DONE]\n\n");
+        let (result, deltas) = translate_body(body).await;
+        assert!(matches!(result, Err(ProviderError::InvalidResponse(_))));
+        assert!(deltas.is_empty());
+    }
+
+    #[test]
+    fn think_filter_leaves_other_texts_untouched() {
+        let run = |chunks: &[&str]| {
+            let mut filter = ThinkFilter::default();
+            let mut out: String = chunks.iter().map(|chunk| filter.push(chunk)).collect();
+            out.push_str(&filter.finish());
+            out
+        };
+        // Sin bloque, el texto sale igual (con sus espacios iniciales) aunque empiece como uno.
+        assert_eq!(run(&["  Hola", " mundo"]), "  Hola mundo");
+        assert_eq!(run(&["<", "b>negrita</b>"]), "<b>negrita</b>");
+        assert_eq!(run(&["<thi"]), "<thi");
+        assert_eq!(
+            run(&["<think", "ing> no es un bloque"]),
+            "<thinking> no es un bloque"
+        );
+        // Un bloque que no abre la respuesta es texto del usuario.
+        assert_eq!(
+            run(&["Mira: <think>x</think> ok"]),
+            "Mira: <think>x</think> ok"
+        );
+        // Con bloque, todo en un solo trozo o letra por letra da lo mismo.
+        assert_eq!(run(&["<think>a</think>\n\nHola"]), "Hola");
+        let letters: Vec<String> = "<think>añ</think> Hola".chars().map(String::from).collect();
+        let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
+        assert_eq!(run(&letters), "Hola");
+        assert_eq!(run(&["<think>", "a</think>"]), "");
+        assert_eq!(run(&["<think>"]), "");
+    }
+
+    #[tokio::test]
+    async fn malformed_stream_data_never_leaks_the_key() {
+        // El error de serde cita el valor que no esperaba: aquí, la key.
+        let body = format!("data: {}\n\n", json!({ "choices": KEY }));
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let (result, _) = run(&provider(&server, Some(KEY))).await;
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, ProviderError::InvalidResponse(_)),
+            "{error:?}"
+        );
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("0123456789"), "{shown}");
+    }
+
     #[test]
     fn debug_hides_the_api_key() {
         let config = OpenAiCompatConfig {
@@ -344,7 +792,264 @@ mod tests {
 
     #[test]
     fn prompt_mentions_both_languages() {
-        let prompt = system_prompt(&request());
+        let prompt = system_prompt(&request(), None);
         assert!(prompt.contains("into Spanish") && prompt.contains("into English"));
+    }
+
+    #[test]
+    fn custom_prompt_replaces_the_default_and_fills_placeholders() {
+        let mut request = request();
+        request.source = Some(Lang::French);
+        let prompt = system_prompt(
+            &request,
+            Some("Traduce {source} a {target}, o a {alternate} si ya está en {target}."),
+        );
+        assert_eq!(
+            prompt,
+            "Traduce French a Spanish, o a English si ya está en Spanish."
+        );
+        assert!(!prompt.contains("translation engine"));
+
+        // Sin alternativo ni origen, las frases siguen teniendo sentido.
+        request.source = None;
+        request.alternate = None;
+        assert_eq!(
+            system_prompt(&request, Some("{source} -> {alternate}")),
+            "its original language -> Spanish"
+        );
+        // Sin marcadores, se usa tal cual.
+        assert_eq!(system_prompt(&request, Some("Sé breve.")), "Sé breve.");
+    }
+
+    #[tokio::test]
+    async fn sends_temperature_and_custom_prompt_only_when_set() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(sse_body(&["ok"]), "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+        let config = |server: &MockServer| OpenAiCompatConfig {
+            base_url: server.uri(),
+            model: "m".into(),
+            api_key: None,
+        };
+
+        let plain = OpenAiCompat::new(config(&server)).unwrap();
+        run(&plain).await.0.unwrap();
+        let tuned = OpenAiCompat::with_options(
+            config(&server),
+            OpenAiCompatOptions {
+                temperature: Some(0.2),
+                system_prompt: Some("Solo a {target}.".into()),
+                proxy_url: None,
+            },
+        )
+        .unwrap();
+        run(&tuned).await.0.unwrap();
+
+        let bodies: Vec<serde_json::Value> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|received| serde_json::from_slice(&received.body).unwrap())
+            .collect();
+        assert!(bodies[0].get("temperature").is_none());
+        assert_eq!(bodies[1]["temperature"], json!(0.2));
+        assert_eq!(bodies[1]["messages"][0]["content"], "Solo a Spanish.");
+    }
+
+    #[test]
+    fn new_rejects_a_bad_url_or_temperature() {
+        let config = |base_url: &str| OpenAiCompatConfig {
+            base_url: base_url.into(),
+            model: "m".into(),
+            api_key: None,
+        };
+        assert!(matches!(
+            OpenAiCompat::new(config("no es una url")),
+            Err(ProviderError::Config(_))
+        ));
+        let options = OpenAiCompatOptions {
+            temperature: Some(3.0),
+            ..Default::default()
+        };
+        assert!(matches!(
+            OpenAiCompat::with_options(config("http://localhost:11434/v1"), options),
+            Err(ProviderError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn descriptor_declares_the_documented_fields() {
+        assert_eq!(DESCRIPTOR.id, "openai-compat");
+        let schema = (DESCRIPTOR.settings_schema)();
+        let required: Vec<&str> = schema
+            .fields
+            .iter()
+            .filter(|field| field.required)
+            .map(|field| field.key)
+            .collect();
+        assert_eq!(required, ["base_url", "model"]);
+        let api_key = schema.fields.iter().find(|f| f.key == "api_key").unwrap();
+        assert_eq!(api_key.kind, FieldKind::Secret);
+        assert!(!api_key.required);
+        let keys: Vec<&str> = schema.fields.iter().map(|field| field.key).collect();
+        assert_eq!(
+            keys,
+            [
+                "base_url",
+                "model",
+                "api_key",
+                "temperature",
+                "system_prompt"
+            ]
+        );
+    }
+
+    fn values(pairs: &[(&str, &str)]) -> SettingsValues {
+        use tikray_core::settings_schema::SettingValue;
+        DESCRIPTOR.values_with_defaults(
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), SettingValue::Text((*value).into()))),
+        )
+    }
+
+    #[test]
+    fn build_needs_the_model_and_uses_the_default_url() {
+        let error = (DESCRIPTOR.build)(&values(&[])).err().unwrap();
+        assert!(
+            matches!(&error, ProviderError::Config(m) if m.contains("model")),
+            "{error}"
+        );
+
+        let provider = (DESCRIPTOR.build)(&values(&[("model", "gpt-test")])).unwrap();
+        assert_eq!(provider.id(), "openai-compat");
+        assert_eq!(provider.display_name(), "gpt-test");
+        assert!(Lang::ALL.into_iter().all(|lang| provider.supports(lang)));
+    }
+
+    #[test]
+    fn build_reads_every_setting_and_validates_them() {
+        let all = values(&[
+            ("model", "m"),
+            ("base_url", "http://localhost:11434/v1"),
+            ("api_key", "sk-secret"),
+            ("temperature", "0,5"),
+            ("system_prompt", "Traduce a {target}."),
+            // La inyecta la app desde `AppConfig.proxy`; no está en el esquema.
+            ("proxy_url", "http://127.0.0.1:7890"),
+        ]);
+        assert!((DESCRIPTOR.build)(&all).is_ok());
+
+        for (key, bad) in [
+            ("temperature", "caliente"),
+            ("temperature", "9"),
+            ("base_url", "x"),
+            ("proxy_url", "::"),
+        ] {
+            let result = (DESCRIPTOR.build)(&values(&[("model", "m"), (key, bad)]));
+            assert!(
+                matches!(result.err(), Some(ProviderError::Config(_))),
+                "{key}={bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_works_with_values_that_skipped_the_defaults() {
+        // La app debería pasar `values_with_defaults`, pero `build` no depende de ello.
+        let mut raw = SettingsValues::default();
+        raw.set(
+            "model",
+            tikray_core::settings_schema::SettingValue::Text("m".into()),
+        );
+        assert!((DESCRIPTOR.build)(&raw).is_ok());
+    }
+
+    #[test]
+    fn debug_hides_proxy_credentials_and_url_userinfo() {
+        let config = OpenAiCompatConfig {
+            base_url: "https://usuario:clave-url@api.example.com/v1?api-key=clave-query".into(),
+            model: "m".into(),
+            api_key: Some("sk-secret".into()),
+        };
+        let options = OpenAiCompatOptions {
+            proxy_url: Some("http://pepe:clave-proxy@127.0.0.1:7890".into()),
+            ..Default::default()
+        };
+        let shown = format!(
+            "{:?} {:?}",
+            OpenAiCompat::with_options(config, options.clone()).unwrap(),
+            options
+        );
+        for leaked in ["sk-secret", "clave-url", "clave-query", "clave-proxy"] {
+            assert!(!shown.contains(leaked), "{leaked} en {shown}");
+        }
+    }
+
+    const KEY: &str = "sk-live-0123456789abcdef";
+
+    #[tokio::test]
+    async fn api_key_never_appears_in_errors() {
+        // Un servicio que repite la key en el cuerpo del error, como JSON, como texto y con
+        // el encabezado completo.
+        let bodies = [
+            format!(r#"{{"error":{{"message":"Incorrect API key provided: {KEY}"}}}}"#),
+            format!("upstream said: Authorization: Bearer {KEY} is invalid"),
+            format!(r#"{{"detail":"bad request","api_key":"{KEY}"}}"#),
+        ];
+        for body in bodies {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(400).set_body_raw(body, "text/plain"))
+                .mount(&server)
+                .await;
+            let (result, _) = run(&provider(&server, Some(KEY))).await;
+            let error = result.unwrap_err();
+            let shown = format!("{error} {error:?}");
+            assert!(
+                !shown.contains(KEY) && !shown.contains("0123456789"),
+                "{shown}"
+            );
+            assert!(matches!(error, ProviderError::Api { status: 400, .. }));
+        }
+
+        // Error enviado dentro del stream.
+        let server = MockServer::start().await;
+        let chunk = json!({ "error": { "message": format!("bad key {KEY}") } });
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(format!("data: {chunk}\n\n"), "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+        let (result, _) = run(&provider(&server, Some(KEY))).await;
+        let shown = format!("{:?}", result.unwrap_err());
+        assert!(!shown.contains("0123456789"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn api_key_never_appears_in_network_errors() {
+        // Puerto cerrado: se abre un socket para reservar el puerto y se suelta.
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let provider = OpenAiCompat::new(OpenAiCompatConfig {
+            base_url: format!("http://usuario:{KEY}@127.0.0.1:{port}/v1?api-key={KEY}"),
+            model: "m".into(),
+            api_key: Some(KEY.into()),
+        })
+        .unwrap();
+        let (result, _) = run(&provider).await;
+        let error = result.unwrap_err();
+        assert!(matches!(error, ProviderError::Network(_)), "{error:?}");
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("0123456789"), "{shown}");
     }
 }
