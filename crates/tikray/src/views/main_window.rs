@@ -259,13 +259,12 @@ impl MainWindowView {
                 self.ui.set_source_text(text.into());
                 self.refresh_languages();
                 self.translate();
-                // `translate` limpia el aviso; solo se pisa el de «sin servicios» si no hay otro.
-                if self.ui.get_notice() == Notice::None {
-                    self.ui.set_notice(if copied {
-                        Notice::OcrCopied
-                    } else {
-                        Notice::OcrCopyFailed
-                    });
+                // `translate` limpia el aviso. Que la copia falló importa más que «sin servicios»;
+                // que salió bien, menos.
+                if !copied {
+                    self.ui.set_notice(Notice::OcrCopyFailed);
+                } else if self.ui.get_notice() == Notice::None {
+                    self.ui.set_notice(Notice::OcrCopied);
                 }
             }
             None => self.show_empty(notice),
@@ -362,6 +361,13 @@ impl MainWindowView {
         for broken in app::core().broken_providers() {
             self.cards.push(broken_card(&broken));
         }
+        // La lista de servicios con error pudo achicarse: el acordeón vuelve a la primera tarjeta
+        // en vez de reabrir más tarde un índice viejo.
+        let rows = i32::try_from(self.cards.row_count()).unwrap_or(i32::MAX);
+        if self.ui.get_expanded_card() >= rows {
+            self.ui.set_expanded_card(0);
+        }
+        self.ui.set_menu(0);
     }
 
     /// Quita los resultados y deja solo las tarjetas de los servicios que no se pudieron crear.
@@ -373,6 +379,7 @@ impl MainWindowView {
             state.recorded = false;
         }
         self.ui.set_expanded_card(0);
+        self.ui.set_menu(0);
         let broken = app::core().broken_providers();
         self.cards
             .set_vec(broken.iter().map(broken_card).collect::<Vec<_>>());
@@ -521,6 +528,7 @@ impl MainWindowView {
             state.generation
         };
         self.ui.set_expanded_card(0);
+        self.ui.set_menu(0);
         self.cards.set_vec(rows);
         self.refresh_languages();
         orchestrator.translate(request, move |update| send_update(generation, 0, update));
@@ -1075,12 +1083,23 @@ fn set_body(row: &mut CardData, text: &str) {
 /// Primeras palabras del texto en una sola línea: el salto de línea rompería la fila colapsada.
 /// Slint recorta con «…» lo que no cabe; aquí solo se acota el largo.
 fn preview_of(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(PREVIEW_CHARS)
-        .collect()
+    // Perezoso: se llama en cada fragmento del streaming y solo hacen falta los primeros.
+    let mut preview = String::new();
+    let mut chars = 0;
+    for word in text.split_whitespace() {
+        if chars >= PREVIEW_CHARS {
+            break;
+        }
+        if !preview.is_empty() {
+            preview.push(' ');
+            chars += 1;
+        }
+        for ch in word.chars().take(PREVIEW_CHARS.saturating_sub(chars)) {
+            preview.push(ch);
+            chars += 1;
+        }
+    }
+    preview.trim_end().to_owned()
 }
 
 fn broken_card(broken: &BrokenProvider) -> CardData {
@@ -1188,6 +1207,16 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_joins_lines_and_is_capped() {
+        assert_eq!(preview_of("  Hola\n\nmundo  "), "Hola mundo");
+        let long = "palabra ".repeat(100);
+        let preview = preview_of(&long);
+        assert!(preview.chars().count() <= PREVIEW_CHARS);
+        assert!(preview.starts_with("palabra palabra"));
+        assert!(!preview.ends_with(' '));
+    }
 
     #[test]
     fn seconds_use_a_decimal_comma() {

@@ -406,7 +406,8 @@ export component MainWindow inherits Window {
     }
 
     // Menú abierto: 0 ninguno · 1 idioma de origen · 2 idioma de destino · 3 opciones de una tarjeta.
-    private property <int> menu: 0;
+    // Rust la pone en 0 al rehacer las tarjetas: un menú ⋯ abierto quedaría sobre otra tarjeta.
+    in-out property <int> menu: 0;
     private property <int> menu-card: -1;
     // «Reintentar» no se ofrece mientras la tarjeta traduce: la petición en curso seguiría viva.
     private property <bool> menu-can-retry: root.menu-card >= 0 && root.menu-card < root.cards.length
