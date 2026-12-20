@@ -124,10 +124,8 @@ pub struct Shortcuts {
     /// Abre la ventana con foco para escribir. Lo escrito se traduce con Enter dentro de ella.
     pub open_window: String,
     pub translate_selection: String,
-    /// Elegir una región de la pantalla y extraer su texto (OCR).
+    /// Elegir una región de la pantalla, extraer su texto (OCR), copiarlo y traducirlo.
     pub ocr_capture: String,
-    /// Elegir una región de la pantalla y traducir su texto.
-    pub translate_capture: String,
 }
 
 impl Default for Shortcuts {
@@ -136,7 +134,6 @@ impl Default for Shortcuts {
             open_window: "Alt+T".to_owned(),
             translate_selection: "Alt+Shift+T".to_owned(),
             ocr_capture: "Alt+Shift+O".to_owned(),
-            translate_capture: "Alt+Shift+S".to_owned(),
         }
     }
 }
@@ -460,8 +457,9 @@ fn parse_shortcuts(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> Short
         open_window: read("open_window", defaults.open_window),
         translate_selection: read("translate_selection", defaults.translate_selection),
         ocr_capture: read("ocr_capture", defaults.ocr_capture),
-        translate_capture: read("translate_capture", defaults.translate_capture),
     };
+    // Atajo que existió hasta H6 (traducir una captura); se descarta sin avisar.
+    table.remove("translate_capture");
     warn_unknown_keys(table, "shortcuts", warnings);
     shortcuts
 }
@@ -547,7 +545,6 @@ mod tests {
                 open_window: "Ctrl+Alt+T".into(),
                 translate_selection: "Ctrl+Alt+D".into(),
                 ocr_capture: String::new(),
-                translate_capture: "Ctrl+Alt+S".into(),
             },
             tts_provider: "windows-speech".into(),
             theme: ThemeMode::Dark,
@@ -614,6 +611,20 @@ mod tests {
             config.shortcuts.ocr_capture,
             Shortcuts::default().ocr_capture
         );
+    }
+
+    #[test]
+    fn old_translate_capture_shortcut_loads_without_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "[shortcuts]\nocr_capture = \"Alt+O\"\ntranslate_capture = \"Alt+Shift+S\"\n",
+        )
+        .unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert_eq!(loaded.config.shortcuts.ocr_capture, "Alt+O");
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     }
 
     #[test]

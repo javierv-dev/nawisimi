@@ -26,6 +26,8 @@ const LOGICAL_SIZE: (f32, f32) = (460.0, 610.0);
 const AUTO_LABEL: &str = "Detectar idioma";
 /// Mensaje de una tarjeta cuya traducción se cortó al ocultar la ventana.
 const CANCELLED: &str = "Traducción cancelada.";
+/// Largo máximo de la vista previa de una tarjeta colapsada (Slint recorta lo que no cabe).
+const PREVIEW_CHARS: usize = 200;
 /// Cuánto dura el ícono de «copiado».
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
 
@@ -138,9 +140,17 @@ impl MainWindowView {
             .set_target_langs(ModelRc::new(VecModel::from(target_names)));
 
         bind!(&view, on_close_clicked, |v| v.hide());
-        bind!(&view, on_history_clicked, |_v| views::history::open());
-        bind!(&view, on_settings_clicked, |_v| views::settings::open());
-        bind!(&view, on_shortcut_warning_clicked, |_v| {
+        // La ventana principal se oculta antes de abrir otra, para que no queden solapadas.
+        bind!(&view, on_history_clicked, |v| {
+            v.hide();
+            views::history::open();
+        });
+        bind!(&view, on_settings_clicked, |v| {
+            v.hide();
+            views::settings::open();
+        });
+        bind!(&view, on_shortcut_warning_clicked, |v| {
+            v.hide();
             views::settings::open();
         });
         bind!(&view, on_translate_clicked, |v| v.translate());
@@ -241,17 +251,22 @@ impl MainWindowView {
         self.show_at_cursor(false);
     }
 
-    /// Abre la ventana sin foco con un texto en la entrada, sin traducirlo (OCR de solo copiar).
-    /// Sin texto, la deja vacía y muestra `notice`.
-    pub fn show_text_only(self: &Rc<Self>, text: Option<String>, notice: Notice) {
+    /// Abre la ventana sin foco con el texto del OCR en la entrada, traducido. El aviso dice si el
+    /// texto quedó en el portapapeles. Sin texto, deja la entrada vacía y muestra `notice`.
+    pub fn show_recognized(self: &Rc<Self>, text: Option<String>, copied: bool, notice: Notice) {
         match text {
             Some(text) => {
-                self.stop_running(false);
-                self.reset_cards();
                 self.ui.set_source_text(text.into());
-                self.ui.set_status_text("".into());
-                self.ui.set_notice(notice);
                 self.refresh_languages();
+                self.translate();
+                // `translate` limpia el aviso; solo se pisa el de «sin servicios» si no hay otro.
+                if self.ui.get_notice() == Notice::None {
+                    self.ui.set_notice(if copied {
+                        Notice::OcrCopied
+                    } else {
+                        Notice::OcrCopyFailed
+                    });
+                }
             }
             None => self.show_empty(notice),
         }
@@ -357,6 +372,7 @@ impl MainWindowView {
             state.request = None;
             state.recorded = false;
         }
+        self.ui.set_expanded_card(0);
         let broken = app::core().broken_providers();
         self.cards
             .set_vec(broken.iter().map(broken_card).collect::<Vec<_>>());
@@ -504,6 +520,7 @@ impl MainWindowView {
             state.main = Some(orchestrator.clone());
             state.generation
         };
+        self.ui.set_expanded_card(0);
         self.cards.set_vec(rows);
         self.refresh_languages();
         orchestrator.translate(request, move |update| send_update(generation, 0, update));
@@ -551,7 +568,7 @@ impl MainWindowView {
         };
         self.update_row(index, |row| {
             row.state = CardState::Streaming;
-            row.body = "".into();
+            set_body(row, "");
             row.time = "".into();
         });
         single.translate(request, move |update| {
@@ -580,9 +597,9 @@ impl MainWindowView {
             TranslateEvent::Started => {}
             TranslateEvent::Delta(delta) => {
                 card.streamed.push_str(&delta);
-                let body = SharedString::from(card.streamed.as_str());
+                let body = card.streamed.clone();
                 drop(state);
-                self.update_row(index, |row| row.body = body);
+                self.update_row(index, |row| set_body(row, &body));
             }
             TranslateEvent::Done { text } => {
                 let elapsed = card.started.elapsed();
@@ -597,7 +614,7 @@ impl MainWindowView {
                 drop(state);
                 self.update_row(index, |row| {
                     row.state = CardState::Done;
-                    row.body = text.into();
+                    set_body(row, &text);
                     row.time = format_seconds(elapsed).into();
                 });
                 self.record_if_finished();
@@ -609,7 +626,7 @@ impl MainWindowView {
                 drop(state);
                 self.update_row(index, |row| {
                     row.state = CardState::Failed;
-                    row.body = message.into();
+                    set_body(row, &message);
                     row.time = "".into();
                 });
                 self.record_if_finished();
@@ -689,7 +706,7 @@ impl MainWindowView {
             for index in unfinished {
                 self.update_row(index, |row| {
                     row.state = CardState::Failed;
-                    row.body = CANCELLED.into();
+                    set_body(row, CANCELLED);
                     row.time = "".into();
                 });
             }
@@ -721,6 +738,7 @@ impl MainWindowView {
         else {
             return;
         };
+        self.hide();
         views::settings::open_at_provider(row.id.as_str());
     }
 
@@ -1048,15 +1066,34 @@ fn streaming_card(id: &'static str, fallback_name: &str) -> CardData {
     }
 }
 
+/// Pone el texto de una tarjeta y su vista previa de una línea (la que se ve colapsada).
+fn set_body(row: &mut CardData, text: &str) {
+    row.body = text.into();
+    row.preview = preview_of(text).into();
+}
+
+/// Primeras palabras del texto en una sola línea: el salto de línea rompería la fila colapsada.
+/// Slint recorta con «…» lo que no cabe; aquí solo se acota el largo.
+fn preview_of(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(PREVIEW_CHARS)
+        .collect()
+}
+
 fn broken_card(broken: &BrokenProvider) -> CardData {
     let (badge, color) = badge_for(&broken.id, &broken.display_name);
+    let message = friendly_error(&broken.error);
     CardData {
         id: broken.id.as_str().into(),
         name: broken.display_name.as_str().into(),
         badge: badge.into(),
         badge_color: color,
         state: CardState::Broken,
-        body: friendly_error(&broken.error).into(),
+        preview: preview_of(&message).into(),
+        body: message.into(),
         ..CardData::default()
     }
 }

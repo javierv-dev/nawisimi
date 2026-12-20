@@ -34,11 +34,10 @@ const THEMES: [(&str, ThemeMode); 3] = [
     ("Oscuro", ThemeMode::Dark),
 ];
 
-const SHORTCUT_LABELS: [&str; 4] = [
+const SHORTCUT_LABELS: [&str; 3] = [
     "Abrir la ventana para escribir",
     "Traducir el texto seleccionado",
-    "Copiar el texto de una región de la pantalla (OCR)",
-    "Traducir una región de la pantalla",
+    "Reconocer y traducir el texto de una región de la pantalla (OCR)",
 ];
 
 thread_local! {
@@ -172,7 +171,7 @@ fn validate_proxy(text: &str) -> Result<Option<String>, String> {
     Ok(Some(text.to_owned()))
 }
 
-/// Resultado de revisar los cuatro atajos.
+/// Resultado de revisar los atajos.
 #[derive(Debug, PartialEq, Eq)]
 struct ShortcutCheck {
     /// Texto normalizado de cada atajo (`alt+shift+t` → `Alt+Shift+T`); vacío si no hay atajo.
@@ -1275,7 +1274,6 @@ fn shortcut_list(shortcuts: &Shortcuts) -> Vec<String> {
         shortcuts.open_window.clone(),
         shortcuts.translate_selection.clone(),
         shortcuts.ocr_capture.clone(),
-        shortcuts.translate_capture.clone(),
     ]
 }
 
@@ -1285,7 +1283,6 @@ fn shortcuts_from_list(list: &[String]) -> Shortcuts {
         open_window: get(0),
         translate_selection: get(1),
         ocr_capture: get(2),
-        translate_capture: get(3),
     }
 }
 
@@ -1403,8 +1400,8 @@ mod tests {
         assert!(saved_shortcuts_message(&dead).contains("escucha"));
     }
 
-    fn labels() -> [&'static str; 4] {
-        ["Abrir", "Selección", "OCR", "Región"]
+    fn labels() -> [&'static str; 3] {
+        ["Abrir", "Selección", "OCR"]
     }
 
     #[test]
@@ -1419,34 +1416,21 @@ mod tests {
     fn shortcuts_are_normalized() {
         let check = validate_shortcuts(
             &labels(),
-            &[
-                text("shift + alt + t"),
-                text("ctrl+f5"),
-                text("win+SPACE"),
-                text(""),
-            ],
+            &[text("shift + alt + t"), text("ctrl+f5"), text("win+SPACE")],
         );
         assert!(check.is_ok(), "{check:?}");
-        assert_eq!(check.canonical, ["Alt+Shift+T", "Ctrl+F5", "Win+Space", ""]);
+        assert_eq!(check.canonical, ["Alt+Shift+T", "Ctrl+F5", "Win+Space"]);
     }
 
     #[test]
     fn empty_shortcuts_are_allowed_and_may_repeat() {
-        let check = validate_shortcuts(&labels(), &[text(""), text(""), text("Alt+T"), text("")]);
+        let check = validate_shortcuts(&labels(), &[text(""), text(""), text("Alt+T")]);
         assert!(check.is_ok(), "{check:?}");
     }
 
     #[test]
     fn invalid_shortcuts_get_a_readable_error() {
-        let check = validate_shortcuts(
-            &labels(),
-            &[
-                text("T"),
-                text("Alt+"),
-                text("Alt+Shift+ñ"),
-                text("Alt+T+Y"),
-            ],
-        );
+        let check = validate_shortcuts(&labels(), &[text("T"), text("Alt+"), text("Alt+Shift+ñ")]);
         assert!(
             check
                 .errors
@@ -1459,18 +1443,12 @@ mod tests {
     fn duplicates_are_reported_on_the_later_one_even_when_written_differently() {
         let check = validate_shortcuts(
             &labels(),
-            &[
-                text("Alt+Shift+T"),
-                text("shift+ALT+t"),
-                text("Alt+T"),
-                text("Alt+Y"),
-            ],
+            &[text("Alt+Shift+T"), text("shift+ALT+t"), text("Alt+T")],
         );
         assert!(!check.is_ok());
         assert_eq!(check.errors[0], "");
         assert!(check.errors[1].contains("«Abrir»"), "{:?}", check.errors);
         assert_eq!(check.errors[2], "");
-        assert_eq!(check.errors[3], "");
     }
 
     #[test]

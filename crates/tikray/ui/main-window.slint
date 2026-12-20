@@ -35,6 +35,8 @@ export struct CardData {
     time: string,
     // Texto traducido o, si falló, el mensaje de error.
     body: string,
+    // `body` en una sola línea, para la fila colapsada del acordeón.
+    preview: string,
     speaking: bool,
     copied: bool,
 }
@@ -117,8 +119,14 @@ component OutlineButton inherits Rectangle {
     }
 }
 
+// Tarjeta de un servicio. No tiene scroll propio: crece con su texto, y quien la contiene
+// (la ventana) desplaza el conjunto. Con `collapsible`, la tarjeta no abierta se reduce a una fila.
 component ResultCard inherits Rectangle {
     in property <CardData> data;
+    // Modo acordeón: solo una tarjeta abierta; las demás son una fila que la abre al pulsarla.
+    in property <bool> collapsible;
+    in property <bool> expanded: true;
+    callback expand-requested();
     callback speak-clicked();
     callback copy-clicked();
     // Recibe dónde está el botón ⋯ (en la ventana) para abrir el menú junto a él.
@@ -126,13 +134,29 @@ component ResultCard inherits Rectangle {
     callback retry-clicked();
     callback configure-clicked();
     private property <bool> has-error: root.data.state == CardState.failed || root.data.state == CardState.broken;
+    private property <bool> collapsed: root.collapsible && !root.expanded;
     border-radius: 10px;
-    background: Theme.card;
+    background: root.collapsed && row-touch.has-hover ? Theme.card-hover : Theme.card;
     border-width: 1px;
     border-color: root.has-error ? Theme.error.transparentize(60%) : Theme.border;
+    accessible-role: groupbox;
+    accessible-label: root.data.name;
+    // Solo para lectores de pantalla: la fila colapsada se anuncia como botón.
+    if root.collapsed: Rectangle {
+        accessible-role: button;
+        accessible-label: root.data.name + ": " + root.data.preview;
+        accessible-action-default => { root.expand-requested(); }
+    }
+    // Debajo del contenido: los botones de ícono de la cabecera reciben sus propios clics.
+    row-touch := TouchArea {
+        enabled: root.collapsed;
+        mouse-cursor: root.collapsed ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.expand-requested(); }
+    }
     VerticalLayout {
         padding: 12px;
         padding-top: 8px;
+        padding-bottom: root.collapsed ? 8px : 12px;
         spacing: 6px;
         HorizontalLayout {
             spacing: 8px;
@@ -170,33 +194,53 @@ component ResultCard inherits Rectangle {
                 color: root.has-error ? Theme.error : Theme.muted;
                 vertical-alignment: center;
             }
-            Rectangle { horizontal-stretch: 1; }
-            if !root.has-error: IconButton {
+            // Colapsada: vista previa en una línea, recortada con «…». Ancho preferido 0 para que
+            // el nombre no ceda espacio y el sobrante se lo lleve este texto.
+            if root.collapsed: Text {
+                text: root.data.preview;
+                font-size: 13px;
+                color: root.has-error ? Theme.error : Theme.muted;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+            }
+            if root.collapsed: Glyph {
+                text: Icons.chevron-down;
+                font-size: 10px;
+                color: Theme.muted;
+                width: 20px;
+            }
+            if !root.collapsed: Rectangle { horizontal-stretch: 1; }
+            // Los botones de la cabecera solo están en la tarjeta abierta: la fila colapsada deja
+            // el ancho a la vista previa y todo su clic abre la tarjeta.
+            if !root.collapsed && !root.has-error: IconButton {
                 glyph: root.data.speaking ? Icons.stop : Icons.speaker;
                 tooltip: root.data.speaking ? @tr("Detener lectura") : @tr("Leer en voz alta");
                 active: root.data.speaking;
                 clicked => { root.speak-clicked(); }
             }
-            if !root.has-error: IconButton {
+            if !root.collapsed && !root.has-error: IconButton {
                 glyph: root.data.copied ? Icons.check : Icons.copy;
                 tooltip: @tr("Copiar traducción");
                 active: root.data.copied;
                 clicked => { root.copy-clicked(); }
             }
-            if root.data.state != CardState.broken: more := IconButton {
+            if !root.collapsed && root.data.state != CardState.broken: more := IconButton {
                 glyph: Icons.more;
                 tooltip: @tr("Más opciones");
                 clicked => { root.menu-requested(self.absolute-position); }
             }
         }
-        if !root.has-error: Text {
+        if !root.collapsed && !root.has-error: Text {
             // La barra marca que el texto sigue llegando.
             text: root.data.state == CardState.streaming ? root.data.body + "│" : root.data.body;
             wrap: word-wrap;
             font-size: 14px;
             color: Theme.text;
         }
-        if root.has-error: Rectangle {
+        if !root.collapsed && root.has-error: Rectangle {
             border-radius: 8px;
             background: Theme.error-soft;
             VerticalLayout {
@@ -326,6 +370,9 @@ export component MainWindow inherits Window {
     in property <bool> input-copied;
     // Fijada: no se oculta al perder el foco.
     in-out property <bool> pinned;
+    // Con tres o más tarjetas es un acordeón; esta es la que está abierta (Rust la pone en 0 al
+    // empezar cada traducción).
+    in-out property <int> expanded-card: 0;
 
     // Idiomas. Las listas ya vienen ordenadas; la de origen empieza con "Detectar idioma".
     in property <string> source-label;
@@ -367,6 +414,10 @@ export component MainWindow inherits Window {
     private property <length> menu-x;
     private property <length> menu-y;
     private property <length> menu-width: 200px;
+    // Acordeón con tres o más tarjetas; con una o dos van todas abiertas.
+    private property <bool> accordion: root.cards.length >= 3;
+    // Si las tarjetas cambian de número, una que ya no existe equivale a la primera.
+    private property <int> open-card: root.expanded-card < root.cards.length ? root.expanded-card : 0;
 
     // Al mostrarse con foco, se escribe directo en la entrada.
     forward-focus: input;
@@ -491,8 +542,10 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Entrada
+                // Entrada: altura fija (12 + 100 + 8 + 34 + 8). El texto largo se desplaza dentro de
+                // su área y nunca estira la caja ni el pie.
                 Rectangle {
+                    height: 162px;
                     border-radius: 10px;
                     background: Theme.card;
                     border-width: 1px;
@@ -547,68 +600,74 @@ export component MainWindow inherits Window {
                                 accessible-role: none;
                             }
                         }
-                        HorizontalLayout {
-                            spacing: 2px;
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 1;
-                                Text {
-                                    text: @tr("{n} carácter" | "{n} caracteres" % root.source-text.character-count);
-                                    font-size: 11px;
-                                    color: Theme.muted;
-                                }
-                                // Leyenda de teclas: el usuario no tiene que adivinarlas.
-                                Text {
-                                    text: @tr("Enter traduce · Shift+Enter, salto de línea");
-                                    font-size: 11px;
-                                    color: Theme.muted;
-                                    overflow: elide;
-                                }
-                                if root.status-text != "": Text {
-                                    text: root.status-text;
-                                    font-size: 11px;
-                                    color: Theme.error;
-                                    wrap: word-wrap;
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                HorizontalLayout {
-                                    spacing: 2px;
-                                    IconButton {
-                                        size: 28px;
-                                        glyph: root.input-speaking ? Icons.stop : Icons.speaker;
-                                        tooltip: root.input-speaking ? @tr("Detener lectura") : @tr("Leer el texto en voz alta");
-                                        active: root.input-speaking;
-                                        enabled: root.source-text != "";
-                                        clicked => { root.speak-input-clicked(); }
+                        // Pie de altura fija: no depende de lo que haya arriba ni de los avisos.
+                        Rectangle {
+                            height: 34px;
+                            HorizontalLayout {
+                                spacing: 2px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    Text {
+                                        text: @tr("{n} carácter" | "{n} caracteres" % root.source-text.character-count);
+                                        font-size: 11px;
+                                        color: Theme.muted;
+                                        overflow: elide;
                                     }
-                                    IconButton {
-                                        size: 28px;
-                                        glyph: root.input-copied ? Icons.check : Icons.copy;
-                                        tooltip: @tr("Copiar el texto");
-                                        active: root.input-copied;
-                                        enabled: root.source-text != "";
-                                        clicked => { root.copy-input-clicked(); }
+                                    // Leyenda de teclas: el usuario no tiene que adivinarlas.
+                                    Text {
+                                        text: @tr("Enter traduce · Shift+Enter, salto de línea");
+                                        font-size: 11px;
+                                        color: Theme.muted;
+                                        overflow: elide;
                                     }
-                                    IconButton {
-                                        size: 28px;
-                                        glyph: Icons.delete;
-                                        tooltip: @tr("Vaciar");
-                                        enabled: root.source-text != "";
-                                        clicked => { root.clear-clicked(); input.focus(); }
-                                    }
-                                    Rectangle { width: 6px; }
-                                    PrimaryButton {
-                                        text: @tr("Traducir");
-                                        glyph: Icons.translate;
-                                        min-width: 104px;
-                                        clicked => { root.translate-clicked(); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 2px;
+                                        IconButton {
+                                            size: 28px;
+                                            glyph: root.input-speaking ? Icons.stop : Icons.speaker;
+                                            tooltip: root.input-speaking ? @tr("Detener lectura") : @tr("Leer el texto en voz alta");
+                                            active: root.input-speaking;
+                                            enabled: root.source-text != "";
+                                            clicked => { root.speak-input-clicked(); }
+                                        }
+                                        IconButton {
+                                            size: 28px;
+                                            glyph: root.input-copied ? Icons.check : Icons.copy;
+                                            tooltip: @tr("Copiar el texto");
+                                            active: root.input-copied;
+                                            enabled: root.source-text != "";
+                                            clicked => { root.copy-input-clicked(); }
+                                        }
+                                        IconButton {
+                                            size: 28px;
+                                            glyph: Icons.delete;
+                                            tooltip: @tr("Vaciar");
+                                            enabled: root.source-text != "";
+                                            clicked => { root.clear-clicked(); input.focus(); }
+                                        }
+                                        Rectangle { width: 6px; }
+                                        PrimaryButton {
+                                            text: @tr("Traducir");
+                                            glyph: Icons.translate;
+                                            min-width: 104px;
+                                            clicked => { root.translate-clicked(); }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
+
+                // Mensaje breve (por ejemplo, falta una voz). Fuera de la caja para no estirarla.
+                if root.status-text != "": Banner {
+                    error: true;
+                    text: root.status-text;
                 }
 
                 if root.shortcut-warning != "": Banner {
@@ -631,9 +690,11 @@ export component MainWindow inherits Window {
                     action-clicked => { root.settings-clicked(); }
                 }
 
-                // Resultados: una tarjeta por servicio.
+                // Resultados: una tarjeta por servicio. Toma todo el espacio sobrante y es lo único
+                // que se desplaza (un solo ScrollView, con barra solo si no cabe).
                 Rectangle {
                     vertical-stretch: 1;
+                    min-height: 0px;
                     if root.cards.length == 0: Text {
                         text: @tr("Las traducciones aparecerán aquí");
                         font-size: 13px;
@@ -641,11 +702,17 @@ export component MainWindow inherits Window {
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
-                    ScrollView {
+                    results := ScrollView {
                         VerticalLayout {
+                            // Arriba y con su altura natural: sin esto una tarjeta se estira hasta
+                            // llenar el área.
+                            alignment: start;
                             spacing: 10px;
                             for card[index] in root.cards: ResultCard {
                                 data: card;
+                                collapsible: root.accordion;
+                                expanded: !root.accordion || index == root.open-card;
+                                expand-requested => { root.expanded-card = index; }
                                 speak-clicked => { root.card-speak-clicked(index); }
                                 copy-clicked => { root.card-copy-clicked(index); }
                                 retry-clicked => { root.card-retry-clicked(index); }

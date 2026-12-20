@@ -1,6 +1,6 @@
 //! Atajos globales de la configuración y lo que hace cada uno.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,8 +23,6 @@ thread_local! {
     // La escucha vive aquí: soltarla libera los atajos, y `reload` lo hace antes de registrar los
     // nuevos.
     static LISTENER: RefCell<Option<HotkeyListener>> = const { RefCell::new(None) };
-    // Si la región que se está eligiendo, además de pasar por el OCR, se traduce.
-    static CAPTURE_TRANSLATES: Cell<bool> = const { Cell::new(false) };
 }
 
 pub struct Views {
@@ -37,7 +35,6 @@ enum Action {
     OpenWindow,
     TranslateSelection,
     OcrCapture,
-    TranslateCapture,
 }
 
 /// Guarda las vistas y registra los atajos de la configuración. Un atajo que no se puede registrar
@@ -83,7 +80,6 @@ fn apply() -> Unregistered {
         (&shortcuts.open_window, Action::OpenWindow),
         (&shortcuts.translate_selection, Action::TranslateSelection),
         (&shortcuts.ocr_capture, Action::OcrCapture),
-        (&shortcuts.translate_capture, Action::TranslateCapture),
     ] {
         if text.trim().is_empty() {
             continue;
@@ -177,16 +173,14 @@ fn run(action: Action) {
                 with_views_later(move |views| views.main.show_source(text, Notice::NoSelection));
             });
         }
-        Action::OcrCapture => start_capture(false),
-        Action::TranslateCapture => start_capture(true),
+        Action::OcrCapture => start_capture(),
     }
 }
 
 /// Abre la capa para elegir una región. Si la ventana principal está abierta saldría en la foto: se
 /// oculta y se espera a que Windows la quite de la pantalla.
-fn start_capture(translate: bool) {
-    with_views_later(move |views| {
-        CAPTURE_TRANSLATES.with(|cell| cell.set(translate));
+fn start_capture() {
+    with_views_later(|views| {
         if !views.main.is_visible() {
             views.capture.open();
             return;
@@ -220,10 +214,9 @@ pub fn open_main_window() {
 }
 
 /// Pasa la región elegida por el OCR (en el runtime, sin bloquear la UI), copia el texto al
-/// portapapeles y abre la ventana con él: solo en la entrada, o también traducido, según el
-/// atajo que abrió la captura. La consola informa idioma, tiempo y largo, pero no el texto.
+/// portapapeles y abre la ventana con él en la entrada, ya traducido. La consola informa idioma,
+/// tiempo y largo, pero no el texto.
 pub fn recognize_region(region: Capture) {
-    let translate = CAPTURE_TRANSLATES.with(Cell::get);
     let core = app::core();
     let ocr = core.ocr();
     core.runtime().spawn(async move {
@@ -267,18 +260,7 @@ pub fn recognize_region(region: Capture) {
             }
         }
 
-        with_views_later(move |views| {
-            if translate {
-                views.main.show_source(text, notice);
-            } else {
-                let notice = match (text.is_some(), copied) {
-                    (true, true) => Notice::OcrCopied,
-                    (true, false) => Notice::OcrCopyFailed,
-                    (false, _) => notice,
-                };
-                views.main.show_text_only(text, notice);
-            }
-        });
+        with_views_later(move |views| views.main.show_recognized(text, copied, notice));
     });
 }
 
