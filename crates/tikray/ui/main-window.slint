@@ -406,6 +406,9 @@ export component MainWindow inherits Window {
     // `window-height` para centrar la ventana, y pone `max-window-height` según el monitor.
     out property <length> window-width: 460px;
     out property <length> window-height: min(main-layout.preferred-height, root.max-window-height);
+    // Un aviso que aparece o desaparece con la ventana abierta cambia el alto: Rust la recentra.
+    callback window-height-changed();
+    changed window-height => { root.window-height-changed(); }
     min-width: root.window-width;
     max-width: root.window-width;
     preferred-width: root.window-width;

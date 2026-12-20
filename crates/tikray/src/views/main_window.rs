@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::langs::{LANGS_BY_NAME, lang_name};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{
-    Color, ComponentHandle, LogicalSize, Model, ModelRc, PhysicalPosition, SharedString, Timer,
+    Color, ComponentHandle, Model, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer,
     TimerMode, VecModel,
 };
 use tikray_core::{Lang, Orchestrator, ProviderError, TranslateEvent, TranslateRequest, Update};
@@ -165,6 +165,9 @@ impl MainWindowView {
         bind!(&view, on_card_retry_clicked, |v, index| v.retry(index));
         bind!(&view, on_card_configure_clicked, |v, index| v
             .configure(index));
+        bind!(&view, on_window_height_changed, |v| if v.is_visible() {
+            v.place_centered();
+        });
 
         // Con foco, la ventana se comporta como un menú: se oculta al hacer clic en otra app,
         // salvo que esté fijada.
@@ -291,7 +294,12 @@ impl MainWindowView {
         // Slint aplica el nuevo alto en la siguiente vuelta del event loop; si la ventana ya existe,
         // se pide ahora para que no se vea un instante con el alto anterior.
         if self.hwnd.get().is_some() {
-            self.ui.window().set_size(LogicalSize::new(width, height));
+            // En físicos, con la escala del monitor del cursor: `LogicalSize` usaría la del monitor
+            // donde estaba la ventana, y no coincidiría con el tamaño usado para centrarla.
+            self.ui.window().set_size(PhysicalSize::new(
+                u32::try_from(size.0).unwrap_or(0),
+                u32::try_from(size.1).unwrap_or(0),
+            ));
         }
     }
 
