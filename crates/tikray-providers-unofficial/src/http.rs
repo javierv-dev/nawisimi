@@ -7,13 +7,33 @@ use reqwest::StatusCode;
 use serde_json::Value;
 use tikray_core::{Lang, ProviderError, TranslateRequest};
 
+/// Destinos que nunca pasan por el proxy: un servidor local no es alcanzable desde él.
+const NO_PROXY_HOSTS: &str = "localhost,127.0.0.1,::1";
+
 /// Cliente con límite de tiempo total: estas respuestas no llegan en streaming.
-pub(crate) fn client() -> Result<reqwest::Client, ProviderError> {
-    reqwest::Client::builder()
+///
+/// Con `proxy_url` (el proxy global de la app), el tráfico pasa por él salvo el que va a
+/// `localhost`, `127.0.0.1` o `::1`. Sin él, reqwest usa el proxy del sistema. Un texto en blanco
+/// cuenta como «sin proxy».
+pub(crate) fn client(proxy_url: Option<&str>) -> Result<reqwest::Client, ProviderError> {
+    let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(30));
+    if let Some(url) = proxy_url.map(str::trim).filter(|url| !url.is_empty()) {
+        // El mensaje no repite la URL: puede llevar la clave del proxy.
+        let proxy = reqwest::Proxy::all(url)
+            .map_err(|_| {
+                ProviderError::Config(
+                    "la URL del proxy no es válida (ejemplo: http://127.0.0.1:7890)".into(),
+                )
+            })?
+            .no_proxy(reqwest::NoProxy::from_string(NO_PROXY_HOSTS));
+        builder = builder.proxy(proxy);
+    }
+    // El error de build no se muestra tal cual: podría repetir la URL del proxy.
+    builder
         .build()
-        .map_err(|error| ProviderError::Config(error.to_string()))
+        .map_err(|_| ProviderError::Config("no se pudo crear el cliente HTTP".into()))
 }
 
 /// Convierte un error de reqwest. Sin la URL: puede llevar el texto del usuario en la consulta.
@@ -90,4 +110,26 @@ where
         return Ok(translate(alternate).await?.text);
     }
     Ok(first.text)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn builds_with_and_without_proxy() {
+        assert!(client(None).is_ok());
+        assert!(client(Some("   ")).is_ok());
+        assert!(client(Some("http://127.0.0.1:7890")).is_ok());
+        // Sin la feature `socks` de reqwest, esto falla al construir.
+        assert!(client(Some("socks5://127.0.0.1:1080")).is_ok());
+    }
+
+    #[test]
+    fn invalid_proxy_url_does_not_leak_it() {
+        let error = client(Some("::clave-secreta::")).unwrap_err().to_string();
+        assert!(!error.contains("clave-secreta"), "{error}");
+    }
 }

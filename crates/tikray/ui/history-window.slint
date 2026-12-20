@@ -1,9 +1,254 @@
-import { Theme } from "theme.slint";
+import { LineEdit, ScrollView, Palette } from "std-widgets.slint";
+import { Theme, Icons, Glyph, IconButton, SecondaryButton } from "theme.slint";
 
-// Ventana del historial. Esqueleto: la completa la tarea de H6 (configuración).
+// La traducción de un servicio dentro de una entrada del historial.
+export struct HistoryResultRow {
+    service: string,
+    // La traducción, o el mensaje de error si ese servicio falló.
+    text: string,
+    failed: bool,
+}
+
+export struct HistoryRow {
+    // "Inglés → Español"
+    languages: string,
+    // "hace 5 min"
+    when: string,
+    // Texto original, acortado para la lista.
+    source: string,
+    favorite: bool,
+    results: [HistoryResultRow],
+}
+
+// Chip que se enciende y se apaga (filtro de favoritos).
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> active;
+    callback clicked();
+    height: 30px;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: active ? Theme.accent : Theme.border;
+    background: active ? Theme.accent-soft : touch.has-hover ? Theme.subtle : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checked: active;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: center;
+        Glyph { text: root.glyph; font-size: 12px; color: root.active ? Theme.accent : Theme.muted; }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: root.active ? Theme.accent : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component HistoryWindow inherits Window {
-    title: @tr("tikray history");
-    preferred-width: 520px;
-    preferred-height: 560px;
+    title: @tr("Historial de tikray");
+    preferred-width: 580px;
+    preferred-height: 680px;
+    min-width: 440px;
+    min-height: 360px;
     background: Theme.window;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <[HistoryRow]> rows;
+    // Texto cuando no hay filas (vacío, sin resultados, historial no disponible).
+    in property <string> empty-text;
+    // Aviso breve, por ejemplo "Copiado".
+    in property <string> notice;
+    in-out property <string> query;
+    in-out property <bool> favorites-only;
+    // Pide confirmar antes de vaciar el historial; se muestra dentro de la ventana.
+    in-out property <bool> confirm-clear;
+    callback filter-changed();
+    callback toggle-favorite(int);
+    callback delete-entry(int);
+    callback clear-all(bool);
+    callback copy-result(int, int);
+
+    // Los widgets estándar siguen la paleta de Slint, no `Theme`: se la fuerza para que combinen.
+    private property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                horizontal-stretch: 1;
+                text <=> root.query;
+                placeholder-text: @tr("Buscar en el texto y en las traducciones");
+                accessible-label: @tr("Buscar en el historial");
+                edited(text) => { root.filter-changed(); }
+            }
+            Chip {
+                text: @tr("Favoritos");
+                glyph: "\u{E735}";
+                active: root.favorites-only;
+                clicked => {
+                    root.favorites-only = !root.favorites-only;
+                    root.filter-changed();
+                }
+            }
+            SecondaryButton {
+                text: @tr("Borrar todo");
+                danger: true;
+                clicked => { root.confirm-clear = !root.confirm-clear; }
+            }
+        }
+
+        if root.confirm-clear: Rectangle {
+            border-radius: 8px;
+            background: Theme.error-soft;
+            border-width: 1px;
+            border-color: Theme.error.transparentize(60%);
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text {
+                    text: @tr("¿Borrar el historial? No se puede deshacer.");
+                    font-size: 13px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    SecondaryButton {
+                        text: @tr("Cancelar");
+                        clicked => { root.confirm-clear = false; }
+                    }
+                    SecondaryButton {
+                        text: @tr("Borrar y conservar favoritos");
+                        danger: true;
+                        clicked => {
+                            root.confirm-clear = false;
+                            root.clear-all(true);
+                        }
+                    }
+                    SecondaryButton {
+                        text: @tr("Borrar todo");
+                        danger: true;
+                        clicked => {
+                            root.confirm-clear = false;
+                            root.clear-all(false);
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.notice != "": Text {
+            text: root.notice;
+            font-size: 12px;
+            color: Theme.accent;
+        }
+
+        if root.rows.length == 0: Text {
+            text: root.empty-text;
+            font-size: 13px;
+            color: Theme.muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+            vertical-alignment: center;
+        }
+
+        if root.rows.length > 0: ScrollView {
+            vertical-stretch: 1;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 8px;
+                alignment: start;
+                for row[index] in root.rows: Rectangle {
+                    border-radius: 10px;
+                    background: Theme.card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 12px;
+                        padding-top: 8px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: row.languages;
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: row.when;
+                                font-size: 11px;
+                                color: Theme.muted;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { }
+                            IconButton {
+                                glyph: row.favorite ? "\u{E735}" : "\u{E734}";
+                                tooltip: row.favorite ? @tr("Quitar de favoritos") : @tr("Marcar como favorito");
+                                size: 28px;
+                                active: row.favorite;
+                                clicked => { root.toggle-favorite(index); }
+                            }
+                            IconButton {
+                                glyph: Icons.delete;
+                                tooltip: @tr("Borrar esta entrada");
+                                size: 28px;
+                                clicked => { root.delete-entry(index); }
+                            }
+                        }
+                        Text {
+                            text: row.source;
+                            font-size: 13px;
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                        Rectangle { height: 1px; background: Theme.border; }
+                        for result[result-index] in row.results: HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: result.service;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: Theme.muted;
+                                }
+                                Text {
+                                    text: result.text;
+                                    font-size: 14px;
+                                    color: result.failed ? Theme.error : Theme.text;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if !result.failed: IconButton {
+                                glyph: Icons.copy;
+                                tooltip: @tr("Copiar la traducción");
+                                size: 28px;
+                                clicked => { root.copy-result(index, result-index); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

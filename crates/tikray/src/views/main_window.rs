@@ -1,60 +1,170 @@
-use std::cell::Cell;
+//! Ventana principal: entrada de texto, idiomas y una tarjeta de resultado por servicio.
+
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use super::langs::{LANGS_BY_NAME, lang_name};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
-use slint::{ComponentHandle, PhysicalPosition, Timer};
-use tikray_core::{Orchestrator, TranslateEvent, Update};
-use tikray_platform_windows::popup;
+use slint::{
+    Color, ComponentHandle, Model, ModelRc, PhysicalPosition, SharedString, Timer, TimerMode,
+    VecModel,
+};
+use tikray_core::{Lang, Orchestrator, ProviderError, TranslateEvent, TranslateRequest, Update};
+use tikray_platform_windows::{clipboard, popup};
 
-use crate::{MainWindow, Notice, translation};
+use crate::app::{self, BrokenProvider};
+use crate::ui::{CardData, CardState, Theme};
+use crate::{MainWindow, Notice, registry, views};
 
 /// Tamaño de la ventana en píxeles lógicos; debe coincidir con `main-window.slint`.
-const LOGICAL_SIZE: (f32, f32) = (420.0, 320.0);
+const LOGICAL_SIZE: (f32, f32) = (460.0, 610.0);
+
+/// Primera entrada de la lista de origen: deja que la app detecte el idioma.
+const AUTO_LABEL: &str = "Detectar idioma";
+/// Mensaje de una tarjeta cuya traducción se cortó al ocultar la ventana.
+const CANCELLED: &str = "Traducción cancelada.";
+/// Cuánto dura el ícono de «copiado».
+const COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
+
+thread_local! {
+    // Los avisos que llegan de otros hilos (traducción, voz, copiado) y las funciones libres
+    // (`config_changed`) alcanzan la vista desde el hilo de la UI, el único donde existe.
+    static VIEW: RefCell<Weak<MainWindowView>> = const { RefCell::new(Weak::new()) };
+}
+
+/// Una traducción en curso para un servicio. La fila `i` del modelo de tarjetas es `runs[i]`.
+struct CardRun {
+    provider_id: &'static str,
+    /// Distingue los eventos de un reintento de los del intento anterior del mismo servicio.
+    run: u64,
+    started: Instant,
+    /// Lo que llegó por streaming hasta ahora.
+    streamed: String,
+    /// `None` mientras sigue en curso.
+    outcome: Option<Result<String, String>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum SpeakTarget {
+    Input,
+    Card(&'static str),
+}
+
+enum SpeakPhase {
+    /// Sintetizando o descargando el audio.
+    Synthesizing,
+    /// El audio ya se entregó al reproductor; `heard` indica que se vio sonar.
+    Playing { since: Instant, heard: bool },
+}
+
+struct Speaking {
+    target: SpeakTarget,
+    token: u64,
+    phase: SpeakPhase,
+}
+
+#[derive(Clone, Copy)]
+enum CopyTarget {
+    Input,
+    Card(&'static str),
+}
+
+#[derive(Default)]
+struct State {
+    /// Sube con cada traducción nueva y al cancelar: los eventos de otra generación se descartan.
+    generation: u64,
+    next_run: u64,
+    request: Option<TranslateRequest>,
+    runs: Vec<CardRun>,
+    /// Ya se guardó en el historial.
+    recorded: bool,
+    /// Orquestador de la traducción en curso (para cancelarla) y los de los reintentos.
+    main: Option<Arc<Orchestrator>>,
+    retries: Vec<Arc<Orchestrator>>,
+    /// Idioma de origen elegido; `None` es detectarlo.
+    source: Option<Lang>,
+    speaking: Option<Speaking>,
+    speak_token: u64,
+}
 
 pub struct MainWindowView {
     ui: MainWindow,
     /// Se conoce después de que Slint crea la ventana nativa, en el primer `show`.
     hwnd: Cell<Option<isize>>,
     takes_focus: Cell<bool>,
-    /// `None` si no hay proveedor configurado.
-    translator: Option<Arc<Orchestrator>>,
-    /// Petición cuyos eventos se muestran; los de peticiones anteriores se descartan. Atómico porque
-    /// lo leen los callbacks, que deben poder enviarse entre hilos.
-    current_request: Arc<AtomicU64>,
+    cards: Rc<VecModel<CardData>>,
+    state: RefCell<State>,
+    copied_timer: Timer,
+    speak_timer: Timer,
+}
+
+/// Conecta un callback de la ventana con un método de la vista sin repetir el `Weak`.
+macro_rules! bind {
+    ($view:expr, $setter:ident, |$v:ident $(, $arg:ident)*| $body:expr) => {{
+        let weak = Rc::downgrade($view);
+        $view
+            .ui
+            .$setter(move |$($arg),*| with_view(&weak, |$v| $body));
+    }};
 }
 
 impl MainWindowView {
-    pub fn new(translator: Option<Arc<Orchestrator>>) -> Result<Rc<Self>, slint::PlatformError> {
+    pub fn new() -> Result<Rc<Self>, slint::PlatformError> {
+        let cards = Rc::new(VecModel::default());
         let view = Rc::new(Self {
             ui: MainWindow::new()?,
             hwnd: Cell::new(None),
             takes_focus: Cell::new(false),
-            translator,
-            current_request: Arc::new(AtomicU64::new(0)),
+            cards: cards.clone(),
+            state: RefCell::new(State::default()),
+            copied_timer: Timer::default(),
+            speak_timer: Timer::default(),
         });
+        VIEW.with(|cell| *cell.borrow_mut() = Rc::downgrade(&view));
 
-        let weak = Rc::downgrade(&view);
+        view.ui.set_cards(ModelRc::from(cards));
+        let target_names: Vec<SharedString> = LANGS_BY_NAME
+            .iter()
+            .map(|lang| lang_name(*lang).into())
+            .collect();
+        let mut source_names = vec![SharedString::from(AUTO_LABEL)];
+        source_names.extend(target_names.iter().cloned());
         view.ui
-            .on_close_clicked(move || with_view(&weak, |view| view.hide()));
-        let weak = Rc::downgrade(&view);
-        view.ui.on_translate_clicked(move || {
-            with_view(&weak, |view| {
-                view.translate(view.ui.get_source_text().to_string());
-            });
+            .set_source_langs(ModelRc::new(VecModel::from(source_names)));
+        view.ui
+            .set_target_langs(ModelRc::new(VecModel::from(target_names)));
+
+        bind!(&view, on_close_clicked, |v| v.hide());
+        bind!(&view, on_history_clicked, |_v| views::history::open());
+        bind!(&view, on_settings_clicked, |_v| views::settings::open());
+        bind!(&view, on_shortcut_warning_clicked, |_v| {
+            views::settings::open();
         });
-        let weak = Rc::downgrade(&view);
-        view.ui
-            .on_speak_clicked(move || with_view(&weak, |view| view.speak()));
+        bind!(&view, on_translate_clicked, |v| v.translate());
+        bind!(&view, on_source_edited, |v| v.refresh_languages());
+        bind!(&view, on_clear_clicked, |v| v.clear());
+        bind!(&view, on_swap_clicked, |v| v.swap_languages());
+        bind!(&view, on_source_picked, |v, index| v.pick_source(index));
+        bind!(&view, on_target_picked, |v, index| v.pick_target(index));
+        bind!(&view, on_copy_input_clicked, |v| v.copy(CopyTarget::Input));
+        bind!(&view, on_speak_input_clicked, |v| v
+            .toggle_speak(SpeakTarget::Input));
+        bind!(&view, on_card_speak_clicked, |v, index| v.card_speak(index));
+        bind!(&view, on_card_copy_clicked, |v, index| v.card_copy(index));
+        bind!(&view, on_card_retry_clicked, |v, index| v.retry(index));
+        bind!(&view, on_card_configure_clicked, |v, index| v
+            .configure(index));
 
-        // Con foco, la ventana se comporta como un menú: se oculta al hacer clic en otra app.
+        // Con foco, la ventana se comporta como un menú: se oculta al hacer clic en otra app,
+        // salvo que esté fijada.
         let weak = Rc::downgrade(&view);
         view.ui.window().on_winit_window_event(move |_, event| {
             if let WindowEvent::Focused(false) = event {
                 with_view(&weak, |view| {
-                    if view.takes_focus.get() {
+                    if view.takes_focus.get() && !view.ui.get_pinned() {
                         view.hide();
                     }
                 });
@@ -62,6 +172,7 @@ impl MainWindowView {
             EventResult::Propagate
         });
 
+        view.refresh_from_config();
         Ok(view)
     }
 
@@ -77,15 +188,18 @@ impl MainWindowView {
             self.ui.window().set_position(PhysicalPosition::new(x, y));
         }
         self.takes_focus.set(take_focus);
-        self.ui.set_takes_focus(take_focus);
         if take_focus {
             // Abrir la ventana para escribir no viene de una selección: no hay nada que avisar.
             self.ui.set_notice(Notice::None);
         }
+        self.refresh_from_config();
 
         if let Some(hwnd) = self.hwnd.get() {
             popup::set_no_activate(hwnd, !take_focus);
             popup::show(hwnd, take_focus);
+            if take_focus {
+                self.ui.invoke_focus_input();
+            }
             self.ui.window().request_redraw();
             return;
         }
@@ -106,6 +220,9 @@ impl MainWindowView {
                 view.hwnd.set(Some(hwnd));
                 popup::set_no_activate(hwnd, !take_focus);
                 popup::show(hwnd, take_focus);
+                if take_focus {
+                    view.ui.invoke_focus_input();
+                }
             });
         });
     }
@@ -115,89 +232,729 @@ impl MainWindowView {
     pub fn show_source(self: &Rc<Self>, text: Option<String>, notice: Notice) {
         match text {
             Some(text) => {
-                self.ui.set_source_text(text.as_str().into());
-                self.translate(text);
+                self.ui.set_source_text(text.into());
+                self.refresh_languages();
+                self.translate();
             }
-            None => {
-                self.cancel_translation();
-                self.ui.set_source_text("".into());
-                self.ui.set_result_text("".into());
-                self.ui.set_notice(notice);
-            }
+            None => self.show_empty(notice),
         }
         self.show_at_cursor(false);
     }
 
-    /// Lanza la traducción de `text`; cancela la que estuviera en curso. El resultado llega por
-    /// partes y se va mostrando.
-    fn translate(&self, text: String) {
-        self.ui.set_result_text("".into());
-        self.ui.set_error_text("".into());
-        if text.trim().is_empty() {
-            self.cancel_translation();
-            self.ui.set_notice(Notice::None);
-            return;
+    /// Abre la ventana sin foco con un texto en la entrada, sin traducirlo (OCR de solo copiar).
+    /// Sin texto, la deja vacía y muestra `notice`.
+    pub fn show_text_only(self: &Rc<Self>, text: Option<String>, notice: Notice) {
+        match text {
+            Some(text) => {
+                self.stop_running(false);
+                self.reset_cards();
+                self.ui.set_source_text(text.into());
+                self.ui.set_status_text("".into());
+                self.ui.set_notice(notice);
+                self.refresh_languages();
+            }
+            None => self.show_empty(notice),
         }
-        let Some(translator) = &self.translator else {
-            self.ui.set_notice(Notice::NoProvider);
-            return;
-        };
-        self.ui.set_notice(Notice::None);
-        self.ui.set_translating(true);
-
-        let ui = self.ui.as_weak();
-        let current = self.current_request.clone();
-        let chars = text.chars().count();
-        let start = Instant::now();
-        let first_delta = AtomicBool::new(true);
-        let id = translator.translate(translation::request(text), move |update| {
-            log_update(&update, start, chars, &first_delta);
-            let current = current.clone();
-            let _ = ui.upgrade_in_event_loop(move |ui| {
-                if update.request == current.load(Ordering::Relaxed) {
-                    apply(&ui, update.event);
-                }
-            });
-        });
-        // Los eventos se muestran en el hilo de la UI, que es este: ninguno se procesa antes de
-        // guardar el id.
-        self.current_request.store(id, Ordering::Relaxed);
+        self.show_at_cursor(false);
     }
 
-    /// Lee en voz alta la traducción o, si todavía no hay, el texto de entrada.
-    fn speak(&self) {
-        let result = self.ui.get_result_text();
-        let text = if result.trim().is_empty() {
-            self.ui.get_source_text()
-        } else {
-            result
-        };
-        if text.trim().is_empty() {
-            return;
-        }
+    fn show_empty(&self, notice: Notice) {
+        self.stop_running(false);
+        self.reset_cards();
+        self.ui.set_source_text("".into());
         self.ui.set_status_text("".into());
-        let ui = self.ui.as_weak();
-        crate::speak::speak(text.to_string(), move |message| {
-            let _ = ui.upgrade_in_event_loop(move |ui| ui.set_status_text(message.into()));
-        });
+        self.ui.set_notice(notice);
+        self.refresh_languages();
     }
 
-    fn cancel_translation(&self) {
-        if let Some(translator) = &self.translator {
-            translator.cancel();
-        }
-        self.ui.set_translating(false);
+    /// Avisa que algún atajo no se pudo registrar; vacío lo quita.
+    pub fn set_shortcut_warning(&self, text: &str) {
+        self.ui.set_shortcut_warning(text.into());
     }
 
     pub fn is_visible(&self) -> bool {
         self.hwnd.get().is_some_and(popup::is_visible)
     }
 
-    /// Oculta la ventana y cancela la traducción en curso: nadie la va a leer y cuesta tokens.
+    /// Oculta la ventana y cancela las traducciones en curso: nadie las va a leer y cuestan
+    /// tokens. Las tarjetas cortadas quedan con «Reintentar».
     pub fn hide(&self) {
-        self.cancel_translation();
+        self.stop_running(true);
         if let Some(hwnd) = self.hwnd.get() {
             popup::hide(hwnd);
+        }
+    }
+
+    // --- Configuración -------------------------------------------------------------------
+
+    /// Tema, idiomas y tarjetas según la configuración actual.
+    fn refresh_from_config(&self) {
+        self.ui.global::<Theme>().set_dark(views::is_dark());
+        self.refresh_languages();
+        self.sync_cards();
+    }
+
+    /// Pone los idiomas de la cápsula de origen y de destino. El de origen se detecta mientras
+    /// el usuario escribe, a menos que haya elegido uno.
+    fn refresh_languages(&self) {
+        let target = app::core().config().target_lang;
+        let fixed = self.state.borrow().source;
+        let detected = match fixed {
+            Some(_) => None,
+            None => detect_for_ui(&self.ui.get_source_text()),
+        };
+        let (label, source_index) = match (fixed, detected) {
+            (Some(lang), _) => (lang_name(lang), lang_index(lang) + 1),
+            (None, Some(lang)) => (lang_name(lang), 0),
+            (None, None) => (AUTO_LABEL, 0),
+        };
+        self.ui.set_source_label(label.into());
+        self.ui.set_source_detected(detected.is_some());
+        self.ui
+            .set_source_index(i32::try_from(source_index).unwrap_or(0));
+        self.ui.set_target_label(lang_name(target).into());
+        self.ui
+            .set_target_index(i32::try_from(lang_index(target)).unwrap_or(0));
+    }
+
+    /// Ajusta las tarjetas a los servicios activos tras un cambio de configuración: si cambió la
+    /// lista se descartan los resultados; si no, solo se refrescan los servicios con error.
+    fn sync_cards(&self) {
+        let expected: Vec<&'static str> = app::core()
+            .orchestrator()
+            .providers()
+            .iter()
+            .map(|provider| provider.id())
+            .collect();
+        let same = {
+            let state = self.state.borrow();
+            state.runs.len() == expected.len()
+                && state
+                    .runs
+                    .iter()
+                    .zip(&expected)
+                    .all(|(run, id)| run.provider_id == *id)
+        };
+        if !same {
+            self.stop_running(false);
+            self.reset_cards();
+            return;
+        }
+        let kept = self.state.borrow().runs.len();
+        while self.cards.row_count() > kept {
+            self.cards.remove(self.cards.row_count() - 1);
+        }
+        for broken in app::core().broken_providers() {
+            self.cards.push(broken_card(&broken));
+        }
+    }
+
+    /// Quita los resultados y deja solo las tarjetas de los servicios que no se pudieron crear.
+    fn reset_cards(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.runs.clear();
+            state.request = None;
+            state.recorded = false;
+        }
+        let broken = app::core().broken_providers();
+        self.cards
+            .set_vec(broken.iter().map(broken_card).collect::<Vec<_>>());
+    }
+
+    fn on_config_changed(&self) {
+        self.refresh_from_config();
+    }
+
+    // --- Idiomas -------------------------------------------------------------------------
+
+    fn pick_source(self: &Rc<Self>, index: i32) {
+        // 0 es «Detectar idioma»; las demás entradas siguen el orden de LANGS_BY_NAME.
+        let lang = usize::try_from(index - 1)
+            .ok()
+            .and_then(|i| LANGS_BY_NAME.get(i))
+            .copied();
+        self.state.borrow_mut().source = lang;
+        self.refresh_languages();
+        self.retranslate_if_translated();
+    }
+
+    fn pick_target(self: &Rc<Self>, index: i32) {
+        let Some(lang) = usize::try_from(index)
+            .ok()
+            .and_then(|i| LANGS_BY_NAME.get(i))
+        else {
+            return;
+        };
+        self.set_target(*lang);
+    }
+
+    fn set_target(self: &Rc<Self>, lang: Lang) {
+        if let Err(error) = app::core().update_config(|config| config.target_lang = lang) {
+            eprintln!("[config] {error:#}");
+            self.ui
+                .set_status_text("No se pudo guardar el idioma de destino.".into());
+        }
+        self.refresh_languages();
+        self.retranslate_if_translated();
+    }
+
+    /// Intercambia origen y destino. Si ya hay una traducción, pasa a ser el texto de entrada:
+    /// así se traduce de vuelta. Sin traducción, solo cambia el destino al idioma detectado.
+    fn swap_languages(self: &Rc<Self>) {
+        let current = self
+            .state
+            .borrow()
+            .source
+            .or_else(|| detect_for_ui(&self.ui.get_source_text()));
+        let Some(new_target) = current else {
+            return;
+        };
+        let old_target = app::core().config().target_lang;
+        let first_result = self.state.borrow().runs.iter().find_map(|run| {
+            run.outcome
+                .as_ref()
+                .and_then(|outcome| outcome.as_ref().ok().cloned())
+        });
+        if let Some(result) = first_result {
+            self.state.borrow_mut().source = Some(old_target);
+            self.ui.set_source_text(result.into());
+        } else {
+            self.state.borrow_mut().source = None;
+        }
+        self.set_target(new_target);
+    }
+
+    fn retranslate_if_translated(self: &Rc<Self>) {
+        let translated = self.state.borrow().request.is_some();
+        if translated && !self.ui.get_source_text().trim().is_empty() {
+            self.translate();
+        }
+    }
+
+    // --- Traducción ----------------------------------------------------------------------
+
+    fn build_request(&self, text: String) -> TranslateRequest {
+        let config = app::core().config();
+        let source = self
+            .state
+            .borrow()
+            .source
+            .or_else(|| tikray_core::detect::detect(&text));
+        TranslateRequest {
+            text,
+            source,
+            target: config.target_lang,
+            alternate: config.alternate(),
+        }
+    }
+
+    /// Traduce la entrada con todos los servicios activos; cancela lo que estuviera en curso.
+    /// Cada servicio llena su tarjeta a medida que llegan los fragmentos.
+    fn translate(self: &Rc<Self>) {
+        let text = self.ui.get_source_text().to_string();
+        self.stop_running(false);
+        self.ui.set_notice(Notice::None);
+        self.ui.set_status_text("".into());
+        if text.trim().is_empty() {
+            self.reset_cards();
+            return;
+        }
+
+        let core = app::core();
+        let orchestrator = core.orchestrator();
+        let broken = core.broken_providers();
+        let request = self.build_request(text);
+        let runs: Vec<CardRun> = orchestrator
+            .providers()
+            .iter()
+            .map(|provider| CardRun {
+                provider_id: provider.id(),
+                run: 0,
+                started: Instant::now(),
+                streamed: String::new(),
+                outcome: None,
+            })
+            .collect();
+        let mut rows: Vec<CardData> = orchestrator
+            .providers()
+            .iter()
+            .map(|provider| streaming_card(provider.id(), provider.display_name()))
+            .collect();
+        rows.extend(broken.iter().map(broken_card));
+
+        if runs.is_empty() {
+            {
+                let mut state = self.state.borrow_mut();
+                state.runs.clear();
+                state.request = None;
+            }
+            self.cards.set_vec(rows);
+            if broken.is_empty() {
+                self.ui.set_notice(Notice::NoProvider);
+            }
+            return;
+        }
+
+        let generation = {
+            let mut state = self.state.borrow_mut();
+            state.runs = runs;
+            state.request = Some(request.clone());
+            state.recorded = false;
+            state.main = Some(orchestrator.clone());
+            state.generation
+        };
+        self.cards.set_vec(rows);
+        self.refresh_languages();
+        orchestrator.translate(request, move |update| send_update(generation, 0, update));
+    }
+
+    /// Vuelve a traducir con un solo servicio, el de la tarjeta `index`.
+    fn retry(self: &Rc<Self>, index: i32) {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        let (provider_id, request, generation) = {
+            let state = self.state.borrow();
+            let (Some(run), Some(request)) = (state.runs.get(index), state.request.clone()) else {
+                return;
+            };
+            // Sin resultado todavía: la petición sigue viva y no hay forma de cortar solo esa.
+            if run.outcome.is_none() {
+                return;
+            }
+            (run.provider_id, request, state.generation)
+        };
+        let core = app::core();
+        let Some(provider) = core
+            .orchestrator()
+            .providers()
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .cloned()
+        else {
+            return;
+        };
+        // Un orquestador de un solo servicio reutiliza todo el manejo de eventos y cancelación.
+        let single = Arc::new(Orchestrator::new(core.runtime().clone(), vec![provider]));
+        let run_id = {
+            let mut state = self.state.borrow_mut();
+            state.next_run += 1;
+            let run_id = state.next_run;
+            let run = &mut state.runs[index];
+            run.run = run_id;
+            run.started = Instant::now();
+            run.streamed.clear();
+            run.outcome = None;
+            state.retries.push(single.clone());
+            run_id
+        };
+        self.update_row(index, |row| {
+            row.state = CardState::Streaming;
+            row.body = "".into();
+            row.time = "".into();
+        });
+        single.translate(request, move |update| {
+            send_update(generation, run_id, update)
+        });
+    }
+
+    /// Aplica un evento de un servicio a su tarjeta. Descarta los de traducciones o intentos viejos.
+    fn on_update(&self, generation: u64, run: u64, update: Update) {
+        let Update {
+            provider, event, ..
+        } = update;
+        let mut state = self.state.borrow_mut();
+        if state.generation != generation {
+            return;
+        }
+        let Some(index) = state
+            .runs
+            .iter()
+            .position(|card| card.provider_id == provider && card.run == run)
+        else {
+            return;
+        };
+        let card = &mut state.runs[index];
+        match event {
+            TranslateEvent::Started => {}
+            TranslateEvent::Delta(delta) => {
+                card.streamed.push_str(&delta);
+                let body = SharedString::from(card.streamed.as_str());
+                drop(state);
+                self.update_row(index, |row| row.body = body);
+            }
+            TranslateEvent::Done { text } => {
+                let elapsed = card.started.elapsed();
+                let text = text.trim().to_owned();
+                // Solo tamaños y tiempos: los logs no guardan lo que el usuario traduce.
+                eprintln!(
+                    "[traducción] {provider}: {} caracteres en {:.0} ms",
+                    text.chars().count(),
+                    elapsed.as_secs_f64() * 1000.0
+                );
+                card.outcome = Some(Ok(text.clone()));
+                drop(state);
+                self.update_row(index, |row| {
+                    row.state = CardState::Done;
+                    row.body = text.into();
+                    row.time = format_seconds(elapsed).into();
+                });
+                self.record_if_finished();
+            }
+            TranslateEvent::Failed(error) => {
+                eprintln!("[traducción] {provider}: falló ({})", error_kind(&error));
+                let message = friendly_error(&error);
+                card.outcome = Some(Err(message.clone()));
+                drop(state);
+                self.update_row(index, |row| {
+                    row.state = CardState::Failed;
+                    row.body = message.into();
+                    row.time = "".into();
+                });
+                self.record_if_finished();
+            }
+        }
+    }
+
+    /// Guarda en el historial cuando todas las tarjetas de la traducción terminaron. Un reintento
+    /// posterior no vuelve a guardar.
+    fn record_if_finished(&self) {
+        let (request, results) = {
+            let mut state = self.state.borrow_mut();
+            if state.recorded || state.runs.iter().any(|run| run.outcome.is_none()) {
+                return;
+            }
+            let Some(request) = state.request.clone() else {
+                return;
+            };
+            // Las tarjetas cortadas por `hide()` y no reintentadas no son un resultado.
+            let results: Vec<(String, Result<String, String>)> = state
+                .runs
+                .iter()
+                .filter_map(|run| {
+                    run.outcome
+                        .clone()
+                        .filter(|outcome| outcome.as_ref().err().is_none_or(|e| e != CANCELLED))
+                        .map(|outcome| (run.provider_id.to_owned(), outcome))
+                })
+                .collect();
+            if results.is_empty() {
+                return;
+            }
+            state.recorded = true;
+            (request, results)
+        };
+        app::core().record_history(
+            request.text.clone(),
+            request.source,
+            request.effective_target(),
+            results,
+        );
+    }
+
+    /// Cancela lo que esté traduciendo. Con `mark_cancelled`, las tarjetas sin terminar quedan
+    /// como falladas («cancelada») y la traducción no se guarda en el historial.
+    fn stop_running(&self, mark_cancelled: bool) {
+        let (main, retries, unfinished) = {
+            let mut state = self.state.borrow_mut();
+            state.generation += 1;
+            let unfinished: Vec<usize> = state
+                .runs
+                .iter()
+                .enumerate()
+                .filter(|(_, run)| run.outcome.is_none())
+                .map(|(index, _)| index)
+                .collect();
+            if mark_cancelled && !unfinished.is_empty() {
+                // `recorded` queda como está: una traducción cortada no se guardó, y si el usuario
+                // reintenta las tarjetas cortadas, `record_if_finished` la guardará entonces.
+                for &index in &unfinished {
+                    state.runs[index].outcome = Some(Err(CANCELLED.to_owned()));
+                }
+            }
+            (
+                state.main.take(),
+                std::mem::take(&mut state.retries),
+                unfinished,
+            )
+        };
+        if let Some(main) = main {
+            main.cancel();
+        }
+        for retry in retries {
+            retry.cancel();
+        }
+        if mark_cancelled {
+            for index in unfinished {
+                self.update_row(index, |row| {
+                    row.state = CardState::Failed;
+                    row.body = CANCELLED.into();
+                    row.time = "".into();
+                });
+            }
+        }
+    }
+
+    /// Vacía la entrada y los resultados.
+    fn clear(self: &Rc<Self>) {
+        self.stop_running(false);
+        self.reset_cards();
+        self.ui.set_source_text("".into());
+        self.ui.set_notice(Notice::None);
+        self.ui.set_status_text("".into());
+        self.refresh_languages();
+    }
+
+    fn update_row(&self, index: usize, change: impl FnOnce(&mut CardData)) {
+        if let Some(mut row) = self.cards.row_data(index) {
+            change(&mut row);
+            self.cards.set_row_data(index, row);
+        }
+    }
+
+    /// Abre la configuración en la sección del servicio de la tarjeta `index`.
+    fn configure(&self, index: i32) {
+        let Some(row) = usize::try_from(index)
+            .ok()
+            .and_then(|index| self.cards.row_data(index))
+        else {
+            return;
+        };
+        views::settings::open_at_provider(row.id.as_str());
+    }
+
+    // --- Copiar ---------------------------------------------------------------------------
+
+    fn card_copy(self: &Rc<Self>, index: i32) {
+        let Some(id) = self.card_provider(index) else {
+            return;
+        };
+        self.copy(CopyTarget::Card(id));
+    }
+
+    fn card_provider(&self, index: i32) -> Option<&'static str> {
+        let index = usize::try_from(index).ok()?;
+        self.state
+            .borrow()
+            .runs
+            .get(index)
+            .map(|run| run.provider_id)
+    }
+
+    fn copy(self: &Rc<Self>, target: CopyTarget) {
+        let text = match target {
+            CopyTarget::Input => self.ui.get_source_text().to_string(),
+            CopyTarget::Card(id) => self.card_text(id),
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        // Escribir en el portapapeles puede esperar a otra app: no se hace en el hilo de la UI.
+        thread::spawn(move || {
+            let result = clipboard::write_text(&text).map_err(|error| error.message());
+            let _ = slint::invoke_from_event_loop(move || {
+                with_current(|view| view.copied(target, result));
+            });
+        });
+    }
+
+    /// Traducción de un servicio: la terminada o, si sigue en curso, lo recibido hasta ahora.
+    fn card_text(&self, id: &str) -> String {
+        let state = self.state.borrow();
+        let Some(run) = state.runs.iter().find(|run| run.provider_id == id) else {
+            return String::new();
+        };
+        match &run.outcome {
+            Some(Ok(text)) => text.clone(),
+            Some(Err(_)) => String::new(),
+            None => run.streamed.clone(),
+        }
+    }
+
+    fn copied(self: &Rc<Self>, target: CopyTarget, result: Result<(), String>) {
+        if let Err(message) = result {
+            eprintln!("[portapapeles] {message}");
+            self.ui
+                .set_status_text("No se pudo copiar al portapapeles.".into());
+            return;
+        }
+        match target {
+            CopyTarget::Input => self.ui.set_input_copied(true),
+            CopyTarget::Card(id) => self.mark_card(id, |row| row.copied = true),
+        }
+        let weak = Rc::downgrade(self);
+        self.copied_timer
+            .start(TimerMode::SingleShot, COPIED_FEEDBACK, move || {
+                with_view(&weak, |view| {
+                    view.ui.set_input_copied(false);
+                    for index in 0..view.cards.row_count() {
+                        view.update_row(index, |row| row.copied = false);
+                    }
+                });
+            });
+    }
+
+    fn mark_card(&self, id: &str, change: impl FnOnce(&mut CardData)) {
+        let index = self
+            .state
+            .borrow()
+            .runs
+            .iter()
+            .position(|run| run.provider_id == id);
+        if let Some(index) = index {
+            self.update_row(index, change);
+        }
+    }
+
+    // --- Leer en voz alta ----------------------------------------------------------------
+
+    fn card_speak(self: &Rc<Self>, index: i32) {
+        if let Some(id) = self.card_provider(index) {
+            self.toggle_speak(SpeakTarget::Card(id));
+        }
+    }
+
+    /// Lee el texto en voz alta; si ya se está leyendo ese mismo, lo detiene.
+    fn toggle_speak(self: &Rc<Self>, target: SpeakTarget) {
+        let core = app::core();
+        let already = self
+            .state
+            .borrow()
+            .speaking
+            .as_ref()
+            .is_some_and(|speaking| speaking.target == target);
+        if already {
+            core.stop_speaking();
+            self.finish_speaking();
+            return;
+        }
+        let (text, lang) = match target {
+            SpeakTarget::Input => {
+                let text = self.ui.get_source_text().to_string();
+                let lang = self.state.borrow().source.or_else(|| detect_for_ui(&text));
+                (text, lang)
+            }
+            SpeakTarget::Card(id) => {
+                let lang = self
+                    .state
+                    .borrow()
+                    .request
+                    .as_ref()
+                    .map(TranslateRequest::effective_target);
+                (self.card_text(id), lang)
+            }
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let token = {
+            let mut state = self.state.borrow_mut();
+            state.speak_token += 1;
+            let token = state.speak_token;
+            state.speaking = Some(Speaking {
+                target,
+                token,
+                phase: SpeakPhase::Synthesizing,
+            });
+            token
+        };
+        self.ui.set_status_text("".into());
+        self.sync_speaking();
+        let weak = Rc::downgrade(self);
+        self.speak_timer
+            .start(TimerMode::Repeated, Duration::from_millis(200), move || {
+                with_view(&weak, |view| view.tick_speaking());
+            });
+        core.speak(text, lang, move |result| {
+            let _ = slint::invoke_from_event_loop(move || {
+                with_current(|view| view.speech_ready(token, result));
+            });
+        });
+    }
+
+    /// Llega cuando la voz se sintetizó y se entregó al reproductor, o falló.
+    fn speech_ready(&self, token: u64, result: Result<(), String>) {
+        let current = self
+            .state
+            .borrow()
+            .speaking
+            .as_ref()
+            .is_some_and(|speaking| speaking.token == token);
+        if !current {
+            // Ya no es la lectura vigente. El núcleo descarta las obsoletas antes de reproducirlas
+            // (`AppCore::speak`), así que aquí no hay nada que cortar.
+            return;
+        }
+        match result {
+            Ok(()) => {
+                if let Some(speaking) = self.state.borrow_mut().speaking.as_mut() {
+                    speaking.phase = SpeakPhase::Playing {
+                        since: Instant::now(),
+                        heard: false,
+                    };
+                }
+            }
+            Err(message) => {
+                self.finish_speaking();
+                eprintln!("[voz] {message}");
+                self.ui.set_status_text(message.into());
+            }
+        }
+    }
+
+    /// Detecta cuándo termina de sonar para devolver el ícono de «leer».
+    fn tick_speaking(&self) {
+        let finished = {
+            let mut state = self.state.borrow_mut();
+            match state.speaking.as_mut() {
+                None => true,
+                Some(Speaking {
+                    phase: SpeakPhase::Playing { since, heard },
+                    ..
+                }) => {
+                    if app::core().audio().is_playing() {
+                        *heard = true;
+                        false
+                    } else {
+                        // Si nunca se oyó sonar, se espera un poco: el reproductor tarda en arrancar.
+                        *heard || since.elapsed() > Duration::from_secs(4)
+                    }
+                }
+                Some(_) => false,
+            }
+        };
+        if finished {
+            self.finish_speaking();
+        }
+    }
+
+    fn finish_speaking(&self) {
+        self.state.borrow_mut().speaking = None;
+        self.speak_timer.stop();
+        self.sync_speaking();
+    }
+
+    /// Refleja en la interfaz qué se está leyendo.
+    fn sync_speaking(&self) {
+        let target = self
+            .state
+            .borrow()
+            .speaking
+            .as_ref()
+            .map(|speaking| speaking.target.clone());
+        self.ui
+            .set_input_speaking(target == Some(SpeakTarget::Input));
+        let ids: Vec<&'static str> = self
+            .state
+            .borrow()
+            .runs
+            .iter()
+            .map(|run| run.provider_id)
+            .collect();
+        for (index, id) in ids.into_iter().enumerate() {
+            let speaking = target == Some(SpeakTarget::Card(id));
+            self.update_row(index, |row| row.speaking = speaking);
         }
     }
 
@@ -249,47 +1006,11 @@ fn report(mode: &str, previous: isize, view: &MainWindowView) {
     println!("[{mode}] ventana activa: {owner}");
 }
 
-/// Muestra un evento del proveedor en la ventana.
-fn apply(ui: &MainWindow, event: TranslateEvent) {
-    match event {
-        TranslateEvent::Started => ui.set_translating(true),
-        TranslateEvent::Delta(delta) => {
-            let mut text = ui.get_result_text().to_string();
-            text.push_str(&delta);
-            ui.set_result_text(text.into());
-        }
-        TranslateEvent::Done { text } => {
-            ui.set_result_text(text.trim().into());
-            ui.set_translating(false);
-        }
-        TranslateEvent::Failed(error) => {
-            ui.set_result_text("".into());
-            ui.set_error_text(error.to_string().into());
-            ui.set_notice(Notice::TranslateFailed);
-            ui.set_translating(false);
-        }
-    }
-}
-
-/// Informa tiempos y largos, nunca el texto: los logs no deben guardar lo que el usuario traduce.
-fn log_update(update: &Update, start: Instant, chars: usize, first_delta: &AtomicBool) {
-    let ms = start.elapsed().as_secs_f64() * 1000.0;
-    let provider = update.provider;
-    match &update.event {
-        TranslateEvent::Started => {}
-        TranslateEvent::Delta(_) => {
-            if first_delta.swap(false, Ordering::Relaxed) {
-                eprintln!("[traducción] {provider}: primer fragmento a los {ms:.0} ms");
-            }
-        }
-        TranslateEvent::Done { text } => eprintln!(
-            "[traducción] {provider}: {chars} → {} caracteres en {ms:.0} ms",
-            text.chars().count()
-        ),
-        TranslateEvent::Failed(error) => {
-            eprintln!("[traducción] {provider}: falló a los {ms:.0} ms: {error}");
-        }
-    }
+/// Pasa un evento de un servicio (que llega en un hilo de tokio) al hilo de la UI.
+fn send_update(generation: u64, run: u64, update: Update) {
+    let _ = slint::invoke_from_event_loop(move || {
+        with_current(|view| view.on_update(generation, run, update));
+    });
 }
 
 fn with_view(weak: &Weak<MainWindowView>, action: impl FnOnce(&Rc<MainWindowView>)) {
@@ -298,6 +1019,160 @@ fn with_view(weak: &Weak<MainWindowView>, action: impl FnOnce(&Rc<MainWindowView
     }
 }
 
+/// Ejecuta `action` con la ventana principal, si existe. Solo en el hilo de la UI.
+fn with_current(action: impl FnOnce(&Rc<MainWindowView>)) {
+    if let Some(view) = VIEW.with(|cell| cell.borrow().upgrade()) {
+        action(&view);
+    }
+}
+
 /// Avisa a la ventana principal que la configuración cambió (idiomas, servicios, tema). La llama
-/// la ventana de configuración después de guardar. Esqueleto: la completa la tarea A de H6.
-pub fn config_changed() {}
+/// la ventana de configuración después de guardar. Se puede llamar desde cualquier hilo.
+pub fn config_changed() {
+    let _ = slint::invoke_from_event_loop(|| with_current(|view| view.on_config_changed()));
+}
+
+// --- Datos de las tarjetas ------------------------------------------------------------------
+
+fn streaming_card(id: &'static str, fallback_name: &str) -> CardData {
+    let name =
+        registry::find_translate(id).map_or(fallback_name, |descriptor| descriptor.display_name);
+    let (badge, color) = badge_for(id, name);
+    CardData {
+        id: id.into(),
+        name: name.into(),
+        badge: badge.into(),
+        badge_color: color,
+        state: CardState::Streaming,
+        ..CardData::default()
+    }
+}
+
+fn broken_card(broken: &BrokenProvider) -> CardData {
+    let (badge, color) = badge_for(&broken.id, &broken.display_name);
+    CardData {
+        id: broken.id.as_str().into(),
+        name: broken.display_name.as_str().into(),
+        badge: badge.into(),
+        badge_color: color,
+        state: CardState::Broken,
+        body: friendly_error(&broken.error).into(),
+        ..CardData::default()
+    }
+}
+
+/// Letra o sigla y color de la insignia de un servicio. Los conocidos usan el de su marca; el
+/// resto, un gris neutro con su inicial.
+fn badge_for(id: &str, name: &str) -> (String, Color) {
+    let rgb = |r, g, b| Color::from_rgb_u8(r, g, b);
+    match id {
+        "google-web" => ("G".into(), rgb(0x42, 0x85, 0xf4)),
+        "microsoft-edge" => ("M".into(), rgb(0x00, 0x78, 0xd4)),
+        "deepl" => ("D".into(), rgb(0x1d, 0x4f, 0x91)),
+        "openai-compat" => ("AI".into(), rgb(0x10, 0xa3, 0x7f)),
+        _ => {
+            let initial = name
+                .chars()
+                .next()
+                .map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string());
+            (initial, rgb(0x6b, 0x72, 0x80))
+        }
+    }
+}
+
+fn lang_index(lang: Lang) -> usize {
+    LANGS_BY_NAME
+        .iter()
+        .position(|candidate| *candidate == lang)
+        .unwrap_or(0)
+}
+
+/// Idioma del texto para las cápsulas. Con una muestra del principio basta y evita analizar
+/// textos enormes en cada tecla.
+fn detect_for_ui(text: &str) -> Option<Lang> {
+    let sample: String = text.chars().take(1000).collect();
+    tikray_core::detect::detect(&sample)
+}
+
+/// «0,6 s»: la coma decimal es la de nuestros usuarios.
+fn format_seconds(elapsed: Duration) -> String {
+    format!("{:.1} s", elapsed.as_secs_f64()).replace('.', ",")
+}
+
+/// Categoría del error para los logs: sin el mensaje, que podría traer la URL (con el texto del
+/// usuario) o datos del servicio.
+fn error_kind(error: &ProviderError) -> &'static str {
+    match error {
+        ProviderError::Config(_) => "configuración",
+        ProviderError::Network(_) => "red",
+        ProviderError::Auth => "autenticación",
+        ProviderError::RateLimited => "límite de uso",
+        ProviderError::Api { .. } => "respuesta de error",
+        ProviderError::InvalidResponse(_) => "respuesta inválida",
+        ProviderError::UnsupportedLang(_) => "idioma no admitido",
+        ProviderError::NotInstalled { .. } => "componente faltante",
+        ProviderError::ImageTooLarge { .. } => "imagen grande",
+        ProviderError::System(_) => "sistema",
+    }
+}
+
+/// Mensaje para la tarjeta: dice qué hacer, sin detalles técnicos que el usuario no pueda usar.
+fn friendly_error(error: &ProviderError) -> String {
+    match error {
+        ProviderError::Network(_) => {
+            "No hay conexión con el servicio. Revisa tu red o el proxy.".to_owned()
+        }
+        ProviderError::Auth => {
+            "El servicio rechazó la API key. Revísala en la configuración del servicio.".to_owned()
+        }
+        ProviderError::RateLimited => {
+            "Se alcanzó el límite de uso del servicio. Prueba de nuevo en unos minutos.".to_owned()
+        }
+        ProviderError::Config(detail) => {
+            let detail = capitalize(detail.trim().trim_end_matches('.'));
+            format!("{detail}. Complétalo en la configuración del servicio.")
+        }
+        ProviderError::Api { status, message } => {
+            let message: String = message.chars().take(200).collect();
+            format!("El servicio respondió {status}: {message}")
+        }
+        other => capitalize(&other.to_string()),
+    }
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seconds_use_a_decimal_comma() {
+        assert_eq!(format_seconds(Duration::from_millis(640)), "0,6 s");
+        assert_eq!(format_seconds(Duration::from_millis(12_340)), "12,3 s");
+    }
+
+    #[test]
+    fn errors_tell_the_user_what_to_do() {
+        let network = friendly_error(&ProviderError::Network("https://x?q=secreto".into()));
+        assert!(network.contains("red") && !network.contains("secreto"));
+        let config = friendly_error(&ProviderError::Config("falta la API key".into()));
+        assert_eq!(
+            config,
+            "Falta la API key. Complétalo en la configuración del servicio."
+        );
+        assert!(friendly_error(&ProviderError::Auth).contains("API key"));
+    }
+
+    #[test]
+    fn unknown_services_get_their_initial() {
+        assert_eq!(badge_for("otro", "Yandex").0, "Y");
+        assert_eq!(badge_for("openai-compat", "GPT").0, "AI");
+    }
+}

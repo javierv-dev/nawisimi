@@ -1,4 +1,6 @@
-use std::cell::RefCell;
+//! Atajos globales de la configuración y lo que hace cada uno.
+
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -6,25 +8,23 @@ use std::time::{Duration, Instant};
 use tikray_core::ocr::OcrImage;
 use tikray_core::{Component, ProviderError};
 use tikray_platform_windows::capture::Capture;
-use tikray_platform_windows::hotkeys::{Hotkey, HotkeyListener};
-use tikray_platform_windows::ocr::WindowsOcr;
+use tikray_platform_windows::clipboard;
+use tikray_platform_windows::hotkeys::{Hotkey, HotkeyError, HotkeyListener};
 use tikray_platform_windows::selection::{self, Method};
 
 use crate::Notice;
+use crate::app;
 use crate::views::capture_overlay::CaptureOverlayView;
 use crate::views::main_window::MainWindowView;
-
-/// Atajos del prototipo. Distintos de los de STranslate (Alt+G, Alt+D…) para poder compararlos con
-/// los dos instalados. Se evita Ctrl+Alt: en teclados en español equivale a AltGr (AltGr+Q es @).
-const OPEN_WINDOW: &str = "Alt+T";
-/// Abre la ventana sin foco con el texto seleccionado en la app de origen.
-const TRANSLATE_SELECTION: &str = "Alt+Shift+T";
-/// Abre la capa para elegir una región de la pantalla y pasa su texto por el OCR.
-const OCR_REGION: &str = "Alt+Shift+O";
 
 thread_local! {
     // El aviso llega desde el hilo de escucha; las vistas (Rc) solo existen en el hilo de la UI.
     static VIEWS: RefCell<Option<Views>> = const { RefCell::new(None) };
+    // La escucha vive aquí: soltarla libera los atajos, y `reload` lo hace antes de registrar los
+    // nuevos.
+    static LISTENER: RefCell<Option<HotkeyListener>> = const { RefCell::new(None) };
+    // Si la región que se está eligiendo, además de pasar por el OCR, se traduce.
+    static CAPTURE_TRANSLATES: Cell<bool> = const { Cell::new(false) };
 }
 
 pub struct Views {
@@ -36,34 +36,140 @@ pub struct Views {
 enum Action {
     OpenWindow,
     TranslateSelection,
-    OcrRegion,
+    OcrCapture,
+    TranslateCapture,
 }
 
-/// Registra los atajos. Devuelve `None` si no se pudo iniciar la escucha; un atajo ocupado por otra
-/// app solo se informa por consola y los demás siguen funcionando.
-pub fn register(views: Views) -> Option<HotkeyListener> {
+/// Guarda las vistas y registra los atajos de la configuración. Un atajo que no se puede registrar
+/// (por ejemplo, porque otra app lo usa) se avisa en la ventana principal y los demás siguen.
+pub fn register(views: Views) {
     VIEWS.with(|cell| *cell.borrow_mut() = Some(views));
+    apply();
+}
 
-    // `actions[i]` es lo que hace el atajo `hotkeys[i]`.
+/// Atajos que no se pudieron registrar tras [`reload`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Unregistered {
+    /// Los atajos rechazados, como los escribió el usuario (`Alt+Shift+T`).
+    pub shortcuts: Vec<String>,
+    /// No arrancó la escucha: ningún atajo funciona.
+    pub listener_failed: bool,
+}
+
+impl Unregistered {
+    pub fn is_empty(&self) -> bool {
+        self.shortcuts.is_empty() && !self.listener_failed
+    }
+}
+
+/// Vuelve a registrar los atajos con los de la configuración actual y dice cuáles fallaron. La
+/// llama la ventana de configuración después de guardarlos: solo desde el hilo de la UI, porque la
+/// escucha vive en ese hilo.
+pub fn reload() -> Unregistered {
+    apply()
+}
+
+/// Hilo de la UI: (re)crea la escucha según `AppConfig::shortcuts`.
+fn apply() -> Unregistered {
+    // Primero se suelta la escucha anterior: sus atajos quedan libres para registrarlos de nuevo.
+    LISTENER.with(|cell| cell.borrow_mut().take());
+
+    let shortcuts = app::core().config().shortcuts;
+    // `actions[i]` es lo que hace el atajo `hotkeys[i]`. Un texto vacío es «sin atajo».
     let mut hotkeys = Vec::new();
     let mut actions = Vec::new();
+    let mut failures: Vec<HotkeyError> = Vec::new();
     for (text, action) in [
-        (OPEN_WINDOW, Action::OpenWindow),
-        (TRANSLATE_SELECTION, Action::TranslateSelection),
-        (OCR_REGION, Action::OcrRegion),
+        (&shortcuts.open_window, Action::OpenWindow),
+        (&shortcuts.translate_selection, Action::TranslateSelection),
+        (&shortcuts.ocr_capture, Action::OcrCapture),
+        (&shortcuts.translate_capture, Action::TranslateCapture),
     ] {
+        if text.trim().is_empty() {
+            continue;
+        }
         match Hotkey::parse(text) {
             Ok(hotkey) => {
-                hotkeys.push((text.to_owned(), hotkey));
+                hotkeys.push((text.clone(), hotkey));
                 actions.push(action);
             }
-            Err(error) => eprintln!("{error}"),
+            Err(error) => failures.push(error),
         }
     }
 
-    let on_press = move |index: usize| match actions.get(index) {
-        Some(Action::OpenWindow) => with_views_later(|views| views.main.show_at_cursor(true)),
-        Some(Action::TranslateSelection) => {
+    let mut listener_error = None;
+    if !hotkeys.is_empty() {
+        let on_press = move |index: usize| {
+            if let Some(action) = actions.get(index) {
+                run(*action);
+            }
+        };
+        match HotkeyListener::start(hotkeys, on_press) {
+            Ok((listener, unavailable)) => {
+                failures.extend(unavailable);
+                LISTENER.with(|cell| *cell.borrow_mut() = Some(listener));
+            }
+            Err(error) => listener_error = Some(error),
+        }
+    }
+
+    for failure in &failures {
+        eprintln!("{failure}");
+    }
+    if let Some(error) = &listener_error {
+        eprintln!("{error}");
+    }
+    let warning = warning_text(&failures, listener_error.is_some());
+    VIEWS.with(|cell| {
+        if let Some(views) = cell.borrow().as_ref() {
+            views.main.set_shortcut_warning(&warning);
+        }
+    });
+    Unregistered {
+        shortcuts: failures.iter().filter_map(failed_shortcut).collect(),
+        listener_failed: listener_error.is_some(),
+    }
+}
+
+/// Texto del atajo que falló; `None` si el error no es de un atajo en particular.
+fn failed_shortcut(failure: &HotkeyError) -> Option<String> {
+    match failure {
+        HotkeyError::Invalid(text) => Some(text.clone()),
+        HotkeyError::Unavailable { hotkey, .. } => Some(hotkey.clone()),
+        HotkeyError::Thread(_) => None,
+    }
+}
+
+/// Mensaje para la ventana principal; vacío si todo se registró bien.
+fn warning_text(failures: &[HotkeyError], listener_failed: bool) -> String {
+    if listener_failed {
+        return "No se pudo iniciar la escucha de atajos. Reinicia tikray; si sigue igual, revisa la configuración.".to_owned();
+    }
+    let names: Vec<&str> = failures
+        .iter()
+        .map(|failure| match failure {
+            HotkeyError::Invalid(text) => text.as_str(),
+            HotkeyError::Unavailable { hotkey, .. } => hotkey.as_str(),
+            HotkeyError::Thread(_) => "?",
+        })
+        .collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => format!(
+            "No se pudo registrar el atajo {one}: otra aplicación lo usa o no es válido. Cámbialo en la configuración."
+        ),
+        many => format!(
+            "No se pudieron registrar los atajos {}: otra aplicación los usa o no son válidos. Cámbialos en la configuración.",
+            many.join(", ")
+        ),
+    }
+}
+
+/// Lo que hace un atajo. Corre en el hilo de escucha.
+fn run(action: Action) {
+    match action {
+        Action::OpenWindow => open_main_window(),
+        Action::TranslateSelection => {
             // Leer la selección bloquea (habla con la otra app): se hace en un hilo aparte para no
             // demorar otros atajos, y la ventana se abre con el resultado.
             thread::spawn(|| {
@@ -71,37 +177,29 @@ pub fn register(views: Views) -> Option<HotkeyListener> {
                 with_views_later(move |views| views.main.show_source(text, Notice::NoSelection));
             });
         }
-        Some(Action::OcrRegion) => with_views_later(|views| {
-            if !views.main.is_visible() {
-                views.capture.open();
-                return;
-            }
-            // Si la ventana principal está abierta saldría en la foto: se oculta y se espera a que
-            // Windows la quite de la pantalla.
-            views.main.hide();
-            slint::Timer::single_shot(Duration::from_millis(60), || {
-                VIEWS.with(|cell| {
-                    if let Some(views) = cell.borrow().as_ref() {
-                        views.capture.open();
-                    }
-                });
-            });
-        }),
-        None => {}
-    };
-
-    match HotkeyListener::start(hotkeys, on_press) {
-        Ok((listener, failures)) => {
-            for failure in failures {
-                eprintln!("{failure}");
-            }
-            Some(listener)
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            None
-        }
+        Action::OcrCapture => start_capture(false),
+        Action::TranslateCapture => start_capture(true),
     }
+}
+
+/// Abre la capa para elegir una región. Si la ventana principal está abierta saldría en la foto: se
+/// oculta y se espera a que Windows la quite de la pantalla.
+fn start_capture(translate: bool) {
+    with_views_later(move |views| {
+        CAPTURE_TRANSLATES.with(|cell| cell.set(translate));
+        if !views.main.is_visible() {
+            views.capture.open();
+            return;
+        }
+        views.main.hide();
+        slint::Timer::single_shot(Duration::from_millis(60), || {
+            VIEWS.with(|cell| {
+                if let Some(views) = cell.borrow().as_ref() {
+                    views.capture.open();
+                }
+            });
+        });
+    });
 }
 
 /// Ejecuta `action` con las vistas en el hilo de la UI.
@@ -115,26 +213,26 @@ fn with_views_later(action: impl FnOnce(&Views) + Send + 'static) {
     });
 }
 
-/// Vuelve a registrar los atajos con los de la configuración actual. La llama la ventana de
-/// configuración después de guardarlos. Esqueleto: lo implementa la tarea de H6 (ventana
-/// principal y atajos).
-pub fn reload() {}
-
 /// Abre la ventana principal con foco, desde cualquier hilo. La usa la instancia única cuando otra
 /// copia de la app intenta arrancar.
 pub fn open_main_window() {
     with_views_later(|views| views.main.show_at_cursor(true));
 }
 
-/// Pasa la región elegida por el OCR en un hilo aparte y abre la ventana con el texto. Como con la
-/// selección, la consola informa idioma, tiempo y largo, pero no el texto. Por ahora se llama al
-/// OCR de forma síncrona en ese hilo; H6 lo pasa al runtime con `OcrProvider::recognize`.
+/// Pasa la región elegida por el OCR (en el runtime, sin bloquear la UI), copia el texto al
+/// portapapeles y abre la ventana con él: solo en la entrada, o también traducido, según el
+/// atajo que abrió la captura. La consola informa idioma, tiempo y largo, pero no el texto.
 pub fn recognize_region(region: Capture) {
-    thread::spawn(move || {
+    let translate = CAPTURE_TRANSLATES.with(Cell::get);
+    let core = app::core();
+    let ocr = core.ocr();
+    core.runtime().spawn(async move {
         let start = Instant::now();
         let (width, height) = (region.width, region.height);
-        let result = OcrImage::try_from(region)
-            .and_then(|image| WindowsOcr::new().recognize_blocking(&image, None));
+        let result = match OcrImage::try_from(region) {
+            Ok(image) => ocr.recognize(&image, None).await,
+            Err(error) => Err(error),
+        };
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         let (text, notice) = match result {
             Ok(found) => {
@@ -158,7 +256,29 @@ pub fn recognize_region(region: Capture) {
                 (None, notice)
             }
         };
-        with_views_later(move |views| views.main.show_source(text, notice));
+
+        // El portapapeles puede esperar a otra app: se escribe fuera del hilo de la UI.
+        let mut copied = false;
+        if let Some(text) = text.clone() {
+            let result = tokio::task::spawn_blocking(move || clipboard::write_text(&text)).await;
+            copied = matches!(result, Ok(Ok(())));
+            if !copied {
+                eprintln!("[ocr] no se pudo copiar el texto al portapapeles");
+            }
+        }
+
+        with_views_later(move |views| {
+            if translate {
+                views.main.show_source(text, notice);
+            } else {
+                let notice = match (text.is_some(), copied) {
+                    (true, true) => Notice::OcrCopied,
+                    (true, false) => Notice::OcrCopyFailed,
+                    (false, _) => notice,
+                };
+                views.main.show_text_only(text, notice);
+            }
+        });
     });
 }
 
@@ -188,5 +308,24 @@ fn read_selection() -> Option<String> {
             eprintln!("[selección] {error}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warning_names_the_shortcuts_that_failed() {
+        assert_eq!(warning_text(&[], false), "");
+        let one = [HotkeyError::Unavailable {
+            hotkey: "Alt+T".into(),
+            reason: "ocupado".into(),
+        }];
+        assert!(warning_text(&one, false).contains("Alt+T"));
+        let two = [one[0].clone(), HotkeyError::Invalid("Zeta".into())];
+        let message = warning_text(&two, false);
+        assert!(message.contains("Alt+T, Zeta"));
+        assert!(!warning_text(&[], true).is_empty());
     }
 }

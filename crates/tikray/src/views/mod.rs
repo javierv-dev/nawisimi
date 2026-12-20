@@ -1,6 +1,7 @@
 pub mod about;
 pub mod capture_overlay;
 pub mod history;
+pub mod langs;
 pub mod main_window;
 pub mod settings;
 

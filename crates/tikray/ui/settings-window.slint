@@ -1,9 +1,472 @@
-import { Theme } from "theme.slint";
+import { ComboBox, LineEdit, Switch, ScrollView, Palette } from "std-widgets.slint";
+import { Theme, Icons, Glyph, IconButton, PrimaryButton, SecondaryButton } from "theme.slint";
 
-// Ventana de configuración. Esqueleto: la completa la tarea de H6 (configuración).
+// Una fila de la lista de servicios de traducción.
+export struct ServiceRow {
+    id: string,
+    name: string,
+    enabled: bool,
+    selected: bool,
+    // Activo, pero le faltan datos (por ejemplo la API key).
+    needs-setup: bool,
+    can-move-up: bool,
+    can-move-down: bool,
+}
+
+export enum FormFieldKind { text, secret, select, number, toggle }
+
+// Un campo del formulario de un servicio, generado desde su `SettingsSchema`.
+export struct FormFieldRow {
+    kind: FormFieldKind,
+    label: string,
+    required: bool,
+    text: string,
+    placeholder: string,
+    options: [string],
+    selected: int,
+    toggle: bool,
+    // Secreto que ya está guardado: el campo queda vacío y se muestra "Guardada".
+    has-secret: bool,
+    error: string,
+}
+
+export struct ShortcutRow {
+    label: string,
+    text: string,
+    error: string,
+}
+
+component SectionTitle inherits Text {
+    font-size: 18px;
+    font-weight: 600;
+    color: Theme.text;
+}
+
+component FieldLabel inherits Text {
+    font-size: 12px;
+    font-weight: 600;
+    color: Theme.text;
+}
+
+component Hint inherits Text {
+    font-size: 11px;
+    color: Theme.muted;
+    wrap: word-wrap;
+}
+
+// Mensaje bajo un formulario: de error en rojo, el resto en gris.
+component Message inherits Text {
+    in property <bool> is-error;
+    font-size: 12px;
+    color: is-error ? Theme.error : Theme.muted;
+    wrap: word-wrap;
+}
+
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> selected;
+    callback clicked();
+    height: 34px;
+    border-radius: 8px;
+    background: selected ? Theme.accent-soft : touch.has-hover ? Theme.subtle : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 10px;
+        Glyph { text: root.glyph; color: root.selected ? Theme.accent : Theme.muted; width: 18px; }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.accent : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ServiceListItem inherits Rectangle {
+    in property <ServiceRow> item;
+    callback selected();
+    callback toggled(bool);
+    callback move-up();
+    callback move-down();
+    height: 48px;
+    border-radius: 8px;
+    background: item.selected ? Theme.accent-soft : touch.has-hover ? Theme.subtle : transparent;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.selected(); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 6px;
+        Switch {
+            checked: root.item.enabled;
+            accessible-label: root.item.name;
+            toggled => { root.toggled(self.checked); }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.name;
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.item.needs-setup: Text {
+                text: @tr("Falta configurarlo");
+                font-size: 11px;
+                color: Theme.error;
+            }
+        }
+        if root.item.enabled: IconButton {
+            glyph: Icons.up;
+            tooltip: @tr("Subir");
+            size: 26px;
+            y: (root.height - self.height) / 2;
+            enabled: root.item.can-move-up;
+            clicked => { root.move-up(); }
+        }
+        if root.item.enabled: IconButton {
+            glyph: Icons.down;
+            tooltip: @tr("Bajar");
+            size: 26px;
+            y: (root.height - self.height) / 2;
+            enabled: root.item.can-move-down;
+            clicked => { root.move-down(); }
+        }
+    }
+}
+
 export component SettingsWindow inherits Window {
-    title: @tr("tikray settings");
-    preferred-width: 640px;
-    preferred-height: 520px;
+    title: @tr("Configuración de tikray");
+    preferred-width: 860px;
+    preferred-height: 620px;
+    min-width: 700px;
+    min-height: 460px;
     background: Theme.window;
+    default-font-family: "Segoe UI Variable Text";
+
+    // 0 = General, 1 = Servicios, 2 = Atajos.
+    in-out property <int> section: 0;
+
+    // General
+    in property <[string]> language-names;
+    in property <[string]> theme-names;
+    in property <[string]> voice-names;
+    in-out property <int> target-index;
+    in-out property <int> alternate-index;
+    in-out property <int> theme-index;
+    in-out property <int> voice-index;
+    in-out property <string> proxy-text;
+    in property <string> general-message;
+    in property <bool> general-message-is-error;
+    callback save-general();
+
+    // Servicios
+    in property <[ServiceRow]> services;
+    in property <bool> has-selected-service;
+    in property <string> service-title;
+    in property <string> service-note;
+    in property <[FormFieldRow]> fields;
+    in property <string> form-message;
+    in property <bool> form-message-is-error;
+    callback select-service(int);
+    callback toggle-service(int, bool);
+    callback move-service(int, int);
+    callback field-edited(int, string);
+    callback field-selected(int, int);
+    callback field-toggled(int, bool);
+    callback clear-secret(int);
+    callback save-service();
+
+    // Atajos
+    in property <[ShortcutRow]> shortcuts;
+    in property <string> shortcuts-message;
+    in property <bool> shortcuts-message-is-error;
+    callback shortcut-edited(int, string);
+    callback save-shortcuts();
+    callback reset-shortcuts();
+
+    // Los widgets estándar (ComboBox, LineEdit, Switch) siguen la paleta de Slint, no `Theme`:
+    // se la fuerza a claro u oscuro para que combinen con el resto.
+    private property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    HorizontalLayout {
+        // Barra lateral
+        Rectangle {
+            width: 180px;
+            background: Theme.card;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                alignment: start;
+                Text {
+                    text: @tr("Configuración");
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    height: 34px;
+                    vertical-alignment: center;
+                }
+                NavItem {
+                    text: @tr("General");
+                    glyph: Icons.settings;
+                    selected: root.section == 0;
+                    clicked => { root.section = 0; }
+                }
+                NavItem {
+                    text: @tr("Servicios");
+                    glyph: Icons.translate;
+                    selected: root.section == 1;
+                    clicked => { root.section = 1; }
+                }
+                NavItem {
+                    text: @tr("Atajos");
+                    glyph: "\u{E765}";
+                    selected: root.section == 2;
+                    clicked => { root.section = 2; }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.border; }
+
+        // General
+        if root.section == 0: ScrollView {
+            horizontal-stretch: 1;
+            content-height: general.preferred-height;
+            general := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                alignment: start;
+                SectionTitle { text: @tr("General"); }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: @tr("Idioma de destino"); }
+                    ComboBox {
+                        model: root.language-names;
+                        current-index <=> root.target-index;
+                    }
+                    Hint { text: @tr("Idioma al que se traduce por defecto."); }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: @tr("Idioma alternativo"); }
+                    ComboBox {
+                        model: root.language-names;
+                        current-index <=> root.alternate-index;
+                    }
+                    Hint { text: @tr("Se usa cuando el texto ya está en el idioma de destino."); }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: @tr("Tema"); }
+                    ComboBox {
+                        model: root.theme-names;
+                        current-index <=> root.theme-index;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: @tr("Voz para leer en voz alta"); }
+                    ComboBox {
+                        model: root.voice-names;
+                        current-index <=> root.voice-index;
+                    }
+                    Hint { text: @tr("Si la voz elegida falla, se usa la de Windows."); }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: @tr("Proxy"); }
+                    LineEdit {
+                        text <=> root.proxy-text;
+                        placeholder-text: "http://127.0.0.1:8080";
+                        accessible-label: @tr("Proxy");
+                    }
+                    Hint { text: @tr("Vacío = sin proxy. Formatos: http://, https:// o socks5://. Se usa en todos los servicios de traducción; sin usuario ni clave."); }
+                }
+                if root.general-message != "": Message {
+                    text: root.general-message;
+                    is-error: root.general-message-is-error;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    PrimaryButton {
+                        text: @tr("Guardar");
+                        clicked => { root.save-general(); }
+                    }
+                }
+            }
+        }
+
+        // Servicios
+        if root.section == 1: HorizontalLayout {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                width: 290px;
+                padding: 16px;
+                spacing: 8px;
+                SectionTitle { text: @tr("Servicios"); }
+                Hint { text: @tr("Activa los que quieras comparar. Las tarjetas salen en el orden de esta lista."); }
+                ScrollView {
+                    vertical-stretch: 1;
+                    content-height: list.preferred-height;
+                    list := VerticalLayout {
+                        spacing: 2px;
+                        alignment: start;
+                        for service[index] in root.services: ServiceListItem {
+                            item: service;
+                            selected => { root.select-service(index); }
+                            toggled(on) => { root.toggle-service(index, on); }
+                            move-up => { root.move-service(index, -1); }
+                            move-down => { root.move-service(index, 1); }
+                        }
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: Theme.border; }
+            ScrollView {
+                horizontal-stretch: 1;
+                content-height: form.preferred-height;
+                form := VerticalLayout {
+                    padding: 24px;
+                    spacing: 12px;
+                    alignment: start;
+                    if !root.has-selected-service: Hint {
+                        text: @tr("Elige un servicio de la lista para configurarlo.");
+                    }
+                    if root.has-selected-service: SectionTitle { text: root.service-title; }
+                    if root.has-selected-service && root.service-note != "": Hint { text: root.service-note; }
+                    if root.has-selected-service && root.fields.length == 0: Hint {
+                        text: @tr("Este servicio no necesita configuración.");
+                    }
+                    for field[index] in root.fields: VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: field.required ? field.label + " *" : field.label; }
+                            if field.kind == FormFieldKind.secret && field.has-secret: Text {
+                                text: @tr("Guardada");
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if field.kind == FormFieldKind.text || field.kind == FormFieldKind.number: LineEdit {
+                            text: field.text;
+                            placeholder-text: field.placeholder;
+                            accessible-label: field.label;
+                            edited(value) => { root.field-edited(index, value); }
+                        }
+                        if field.kind == FormFieldKind.secret: HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                input-type: password;
+                                text: field.text;
+                                placeholder-text: field.placeholder;
+                                accessible-label: field.label;
+                                edited(value) => { root.field-edited(index, value); }
+                            }
+                            if field.has-secret: SecondaryButton {
+                                text: @tr("Borrar clave");
+                                danger: true;
+                                clicked => { root.clear-secret(index); }
+                            }
+                        }
+                        if field.kind == FormFieldKind.select: ComboBox {
+                            model: field.options;
+                            current-index: field.selected;
+                            accessible-label: field.label;
+                            selected(value) => { root.field-selected(index, self.current-index); }
+                        }
+                        if field.kind == FormFieldKind.toggle: HorizontalLayout {
+                            alignment: start;
+                            Switch {
+                                checked: field.toggle;
+                                accessible-label: field.label;
+                                toggled => { root.field-toggled(index, self.checked); }
+                            }
+                        }
+                        if field.error != "": Text {
+                            text: field.error;
+                            font-size: 12px;
+                            color: Theme.error;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.form-message != "": Message {
+                        text: root.form-message;
+                        is-error: root.form-message-is-error;
+                    }
+                    if root.has-selected-service && root.fields.length > 0: HorizontalLayout {
+                        alignment: start;
+                        PrimaryButton {
+                            text: @tr("Guardar");
+                            clicked => { root.save-service(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Atajos
+        if root.section == 2: ScrollView {
+            horizontal-stretch: 1;
+            content-height: shortcuts-layout.preferred-height;
+            shortcuts-layout := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                alignment: start;
+                SectionTitle { text: @tr("Atajos"); }
+                Hint { text: @tr("Funcionan en cualquier app. Escríbelos con + (por ejemplo Alt+Shift+T). Modificadores: Ctrl, Alt, Shift y Win; teclas: A–Z, 0–9, F1–F24 y Space. Vacío = sin atajo."); }
+                for row[index] in root.shortcuts: VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: row.label; }
+                    LineEdit {
+                        text: row.text;
+                        placeholder-text: @tr("Sin atajo");
+                        accessible-label: row.label;
+                        edited(value) => { root.shortcut-edited(index, value); }
+                    }
+                    if row.error != "": Text {
+                        text: row.error;
+                        font-size: 12px;
+                        color: Theme.error;
+                        wrap: word-wrap;
+                    }
+                }
+                if root.shortcuts-message != "": Message {
+                    text: root.shortcuts-message;
+                    is-error: root.shortcuts-message-is-error;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    PrimaryButton {
+                        text: @tr("Guardar");
+                        clicked => { root.save-shortcuts(); }
+                    }
+                    SecondaryButton {
+                        text: @tr("Restablecer");
+                        clicked => { root.reset-shortcuts(); }
+                    }
+                }
+            }
+        }
+    }
 }

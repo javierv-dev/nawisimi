@@ -52,6 +52,9 @@ pub struct AppCore {
     translators: RwLock<Translators>,
     tts: RwLock<Option<Arc<dyn TtsProvider>>>,
     audio: Arc<dyn AudioOutput>,
+    /// Número de la última lectura pedida o detenida. Una síntesis que termina tarde solo suena si
+    /// sigue siendo la última; así no pisa una lectura más nueva ni resucita una detenida.
+    speech_generation: Arc<Mutex<u64>>,
     ocr: Arc<dyn OcrProvider>,
 }
 
@@ -95,6 +98,7 @@ impl AppCore {
             translators: RwLock::new(translators),
             tts: RwLock::new(tts),
             audio: Arc::new(MediaPlayerOutput::new()),
+            speech_generation: Arc::new(Mutex::new(0)),
             ocr: Arc::new(WindowsOcr::new()),
         }))
     }
@@ -111,18 +115,23 @@ impl AppCore {
             .clone()
     }
 
-    /// Cambia la configuración, la guarda y vuelve a crear los proveedores. Las vistas que
-    /// dependan de algo cambiado (atajos, tema, lista de servicios) se actualizan por su cuenta
-    /// tras llamar a esto; ver `hotkeys::reload` y `views::main_window::refresh`.
+    /// Cambia la configuración, la guarda y, si cambió algo que afecta a los proveedores, vuelve a
+    /// crearlos (eso lee el Administrador de credenciales y crea clientes HTTP, así que no se hace
+    /// por un simple cambio de idioma o de tema). Las vistas que dependan de algo cambiado (atajos,
+    /// tema, lista de servicios) se actualizan por su cuenta tras llamar a esto; ver
+    /// `hotkeys::reload` y `views::main_window::refresh`.
     pub fn update_config(&self, change: impl FnOnce(&mut AppConfig)) -> anyhow::Result<()> {
-        let snapshot = {
+        let rebuild_with = {
             let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = config.clone();
             change(&mut config);
             config::save(&config, &self.config_path)
                 .context("no se pudo guardar la configuración")?;
-            config.clone()
+            providers_changed(&before, &config).then(|| config.clone())
         };
-        self.rebuild(&snapshot);
+        if let Some(snapshot) = rebuild_with {
+            self.rebuild(&snapshot);
+        }
         Ok(())
     }
 
@@ -209,39 +218,67 @@ impl AppCore {
         self.audio.clone()
     }
 
+    /// Detiene la lectura en curso y descarta las que todavía se estén sintetizando.
+    pub fn stop_speaking(&self) {
+        let mut generation = self
+            .speech_generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *generation += 1;
+        self.audio.stop();
+    }
+
     /// Lee `text` en voz alta con la voz configurada; si falla, con la de Windows. `on_done`
-    /// recibe `Err` con un mensaje para mostrar. Corta lo que estuviera sonando.
+    /// recibe `Err` con un mensaje para mostrar. Corta lo que estuviera sonando. Si antes de
+    /// terminar de sintetizar se pide otra lectura o se llama a [`Self::stop_speaking`], esta no
+    /// suena ni llama a `on_done`.
     pub fn speak(
         &self,
         text: String,
         lang: Option<Lang>,
         on_done: impl FnOnce(Result<(), String>) + Send + 'static,
     ) {
-        self.audio.stop();
+        let generation = {
+            let mut generation = self
+                .speech_generation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *generation += 1;
+            self.audio.stop();
+            *generation
+        };
         let primary = self
             .tts
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let audio = self.audio.clone();
+        let latest = self.speech_generation.clone();
         self.runtime.spawn(async move {
+            let is_current =
+                || *latest.lock().unwrap_or_else(PoisonError::into_inner) == generation;
             let lang = lang.or_else(|| tikray_core::detect::detect(&text));
             let mut result = Err(ProviderError::Config("no hay voz configurada".into()));
             if let Some(provider) = &primary {
                 result = provider.synthesize(&text, lang).await;
             }
-            if let Err(error) = &result {
+            if let Err(error) = &result
+                && is_current()
+            {
                 eprintln!("[voz] {error}; se prueba con la voz de Windows");
                 let fallback = (registry::WINDOWS_SPEECH.build)(&SettingsValues::default());
                 if let Ok(fallback) = fallback {
                     result = fallback.synthesize(&text, lang).await;
                 }
             }
-            on_done(
-                result
-                    .and_then(|speech| audio.play(&speech))
-                    .map_err(|error| error.to_string()),
-            );
+            // Se reproduce con el candado tomado: si otra lectura llega justo ahora, espera.
+            let outcome = {
+                let current = latest.lock().unwrap_or_else(PoisonError::into_inner);
+                (*current == generation).then(|| result.and_then(|speech| audio.play(&speech)))
+            };
+            if let Some(outcome) = outcome {
+                on_done(outcome.map_err(|error| error.to_string()));
+            }
         });
     }
 
@@ -318,6 +355,15 @@ fn build_translators(
     }
 }
 
+/// ¿Cambió algo que obliga a volver a crear los proveedores? El resto (idioma, atajos, tema)
+/// no los toca.
+fn providers_changed(before: &AppConfig, after: &AppConfig) -> bool {
+    before.enabled_providers != after.enabled_providers
+        || before.proxy != after.proxy
+        || before.provider_settings != after.provider_settings
+        || before.tts_provider != after.tts_provider
+}
+
 fn build_tts(config: &AppConfig, secrets: &dyn SecretStore) -> Option<Arc<dyn TtsProvider>> {
     let descriptor = registry::find_tts(&config.tts_provider).unwrap_or(registry::WINDOWS_SPEECH);
     load_values(&descriptor.settings_schema, descriptor.id, config, secrets)
@@ -338,4 +384,30 @@ fn load_values(
         values.set("proxy_url", SettingValue::Text(proxy.clone()));
     }
     Ok(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_provider_related_changes_rebuild() {
+        let base = AppConfig::default();
+        let mut other = base.clone();
+        other.target_lang = Lang::French;
+        other.theme = tikray_storage::ThemeMode::Dark;
+        assert!(!providers_changed(&base, &other));
+
+        let mut other = base.clone();
+        other.enabled_providers.push("deepl".into());
+        assert!(providers_changed(&base, &other));
+
+        let mut other = base.clone();
+        other.proxy = Some("http://127.0.0.1:7890".into());
+        assert!(providers_changed(&base, &other));
+
+        let mut other = base.clone();
+        other.tts_provider = "windows-speech".into();
+        assert!(providers_changed(&base, &other));
+    }
 }

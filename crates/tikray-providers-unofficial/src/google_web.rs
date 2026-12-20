@@ -26,6 +26,9 @@ pub const ID: &str = "google-web";
 const DISPLAY_NAME: &str = "Google Translate (web)";
 const DEFAULT_BASE_URL: &str = "https://translate.googleapis.com";
 
+/// Además de los campos del esquema, `build` lee la clave `proxy_url` de los valores si está. No
+/// es un campo del esquema: el proxy es uno solo para toda la app (`AppConfig.proxy`) y la app lo
+/// inyecta antes de llamar a `build`.
 pub const DESCRIPTOR: ProviderDescriptor<dyn TranslateProvider> = ProviderDescriptor {
     id: ID,
     display_name: DISPLAY_NAME,
@@ -46,7 +49,10 @@ fn settings_schema() -> SettingsSchema {
 }
 
 fn build(values: &SettingsValues) -> Result<Arc<dyn TranslateProvider>, ProviderError> {
-    Ok(Arc::new(GoogleWeb::from_base_url(values.text("base_url"))?))
+    Ok(Arc::new(GoogleWeb::from_settings(
+        values.text("base_url"),
+        values.text("proxy_url"),
+    )?))
 }
 
 /// Código de Google para cada idioma. Los dos chinos son los únicos que no usan el código de
@@ -67,17 +73,17 @@ pub struct GoogleWeb {
 
 impl GoogleWeb {
     pub fn new() -> Result<Self, ProviderError> {
-        Self::from_base_url(None)
+        Self::from_settings(None, None)
     }
 
     /// Para pruebas: apunta a un servidor simulado.
     pub fn with_base_url(base_url: &str) -> Result<Self, ProviderError> {
-        Self::from_base_url(Some(base_url))
+        Self::from_settings(Some(base_url), None)
     }
 
-    fn from_base_url(custom: Option<&str>) -> Result<Self, ProviderError> {
+    fn from_settings(custom: Option<&str>, proxy_url: Option<&str>) -> Result<Self, ProviderError> {
         Ok(Self {
-            client: client()?,
+            client: client(proxy_url)?,
             base_url: base_url(custom, DEFAULT_BASE_URL)?,
         })
     }
@@ -415,6 +421,41 @@ mod tests {
         )]);
         assert!(matches!(
             (DESCRIPTOR.build)(&invalid),
+            Err(ProviderError::Config(_))
+        ));
+    }
+
+    /// El proxy global llega como `proxy_url` y no es un campo editable del esquema.
+    #[tokio::test]
+    async fn uses_the_global_proxy_without_exposing_it_in_the_schema() {
+        let schema = (DESCRIPTOR.settings_schema)();
+        assert!(schema.fields.iter().all(|field| field.key != "proxy_url"));
+
+        // Un servidor simulado hace de proxy: recibe la petición aunque el destino no exista.
+        let proxy = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/translate_a/single"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply("Hola mundo", "en")))
+            .expect(1)
+            .mount(&proxy)
+            .await;
+        let provider = GoogleWeb::from_settings(
+            Some("http://google-que-no-existe.invalid"),
+            Some(&proxy.uri()),
+        )
+        .expect("proveedor");
+        let text = translate(&provider, &request(None, Lang::Spanish, None))
+            .await
+            .expect("traducción");
+        assert_eq!(text, "Hola mundo");
+
+        let mut values = DESCRIPTOR.values_with_defaults([]);
+        values.set(
+            "proxy_url",
+            tikray_core::settings_schema::SettingValue::Text("::".into()),
+        );
+        assert!(matches!(
+            (DESCRIPTOR.build)(&values),
             Err(ProviderError::Config(_))
         ));
     }

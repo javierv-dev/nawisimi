@@ -21,6 +21,9 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+};
 use windows::core::w;
 
 /// Cambia cada vez que alguien escribe en el portapapeles.
@@ -138,6 +141,79 @@ pub fn read_text() -> Result<Option<String>, windows::core::Error> {
     Ok(Some(String::from_utf16_lossy(&units)))
 }
 
+/// Reemplaza el contenido del portapapeles por `text` (CF_UNICODETEXT). Los saltos de línea se
+/// guardan como `\r\n`, que es lo que esperan Notepad y muchas apps de Windows. Bloquea hasta
+/// unos 200 ms si otra app lo tiene abierto: no llamarla desde el hilo de la UI con mucha
+/// frecuencia.
+pub fn write_text(text: &str) -> Result<(), windows::core::Error> {
+    let bytes = utf16_with_terminator(&to_crlf(text));
+    // SetClipboardData exige que el portapapeles tenga dueño; esta ventana solo existe durante
+    // la llamada.
+    let owner = OwnerWindow::create()?;
+    let _open = OpenGuard::open(Some(owner.0))?;
+    // SAFETY: el portapapeles está abierto por `_open` con un dueño.
+    unsafe {
+        EmptyClipboard()?;
+        set_global(u32::from(CF_UNICODETEXT.0), &bytes)
+    }
+}
+
+/// Cambia cada `\n` suelto por `\r\n`; los `\r\n` que ya estaban quedan igual.
+fn to_crlf(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut previous = '\0';
+    for c in text.chars() {
+        if c == '\n' && previous != '\r' {
+            out.push('\r');
+        }
+        out.push(c);
+        previous = c;
+    }
+    out
+}
+
+/// `text` en UTF-16 little endian terminado en cero, como lo pide CF_UNICODETEXT.
+fn utf16_with_terminator(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+/// Ventana invisible, solo de mensajes, que hace de dueña del portapapeles. Se destruye al salir
+/// del alcance, en el mismo hilo que la creó.
+struct OwnerWindow(HWND);
+
+impl OwnerWindow {
+    fn create() -> Result<Self, windows::core::Error> {
+        // SAFETY: la clase "STATIC" es del sistema; HWND_MESSAGE crea una ventana sin pantalla.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }?;
+        Ok(Self(window))
+    }
+}
+
+impl Drop for OwnerWindow {
+    fn drop(&mut self) {
+        // SAFETY: el HWND se creó en `create` y se destruye una sola vez.
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
+}
+
 /// Cierra el portapapeles al salir del alcance.
 struct OpenGuard;
 
@@ -227,6 +303,8 @@ unsafe fn set_global(format: u32, bytes: &[u8]) -> Result<(), windows::core::Err
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]
@@ -239,6 +317,35 @@ mod tests {
         }
         // Los GDI privados (0x300..=0x3FF) siguen fuera.
         assert!(is_gdi_format(0x300) && is_gdi_format(0x3FF));
+    }
+
+    #[test]
+    fn text_is_utf16_with_a_terminator() {
+        // «ñ» ocupa una unidad; «😀» (fuera del plano básico), dos.
+        let bytes = utf16_with_terminator("ñ😀");
+        assert_eq!(bytes, [0xF1, 0, 0x3D, 0xD8, 0x00, 0xDE, 0, 0]);
+        assert_eq!(utf16_with_terminator(""), [0, 0]);
+    }
+
+    /// Toca el portapapeles real: guarda su contenido y lo restaura, pero se ignora por defecto
+    /// para no interferir con el usuario mientras corren las pruebas. `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "usa el portapapeles real"]
+    fn written_text_can_be_read_back() {
+        let owner = OwnerWindow::create().unwrap();
+        let backup = Snapshot::take().unwrap();
+        let result = write_text("tikray: prueba ñ 😀").and_then(|()| read_text());
+        backup.restore(owner.0).unwrap();
+        assert_eq!(result.unwrap().as_deref(), Some("tikray: prueba ñ 😀"));
+    }
+
+    #[test]
+    fn line_breaks_become_crlf_without_doubling() {
+        assert_eq!(to_crlf("a\nb"), "a\r\nb");
+        assert_eq!(to_crlf("a\r\nb"), "a\r\nb");
+        assert_eq!(to_crlf("a\r\nb\nc\n\nd"), "a\r\nb\r\nc\r\n\r\nd");
+        assert_eq!(to_crlf("sin saltos ñ"), "sin saltos ñ");
+        assert_eq!(to_crlf(""), "");
     }
 
     #[test]

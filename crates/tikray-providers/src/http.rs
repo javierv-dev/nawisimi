@@ -623,6 +623,13 @@ mod tests {
         assert!(client(Some("   ")).is_ok());
     }
 
+    #[test]
+    fn socks5_proxy_builds_a_client() {
+        // Sin la feature `socks` de reqwest, esto falla al construir.
+        assert!(client(Some("socks5://127.0.0.1:1080")).is_ok());
+        assert!(client(Some("socks5h://127.0.0.1:1080")).is_ok());
+    }
+
     /// Un servidor local (Ollama, LM Studio) no es alcanzable desde el proxy: no debe pasar por él.
     #[tokio::test]
     async fn loopback_requests_skip_the_proxy() {

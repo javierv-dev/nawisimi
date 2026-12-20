@@ -1,14 +1,9 @@
 // En release no se abre una consola junto a la app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// Temporal durante H6: el esqueleto de app.rs y de las vistas todavía no se usa entero. Se quita
-// al cerrar H6.
-#![allow(dead_code)]
 
 mod app;
 mod hotkeys;
 mod registry;
-mod speak;
-mod translation;
 mod tray;
 mod views;
 
@@ -63,13 +58,13 @@ fn main() -> Result<(), slint::PlatformError> {
         .enable_all()
         .build()
         .map_err(|error| slint::PlatformError::Other(error.to_string()))?;
-    let core = app::init(runtime.handle().clone())
+    app::init(runtime.handle().clone())
         .map_err(|error| slint::PlatformError::Other(format!("{error:#}")))?;
 
-    let main_window = views::main_window::MainWindowView::new(Some(core.orchestrator()))?;
+    let main_window = views::main_window::MainWindowView::new()?;
     let _tray = tray::create(main_window.clone())?;
     let capture = views::capture_overlay::CaptureOverlayView::new(hotkeys::recognize_region)?;
-    let _hotkeys = hotkeys::register(hotkeys::Views {
+    hotkeys::register(hotkeys::Views {
         main: main_window.clone(),
         capture,
     });

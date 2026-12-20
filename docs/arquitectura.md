@@ -245,7 +245,7 @@ El OCR sigue el mismo camino: el atajo abre `capture-overlay`, el usuario elige 
 
 ## Proxy
 
-Hay un solo proxy, global: `AppConfig.proxy`. La app lo pasa a cada proveedor como el valor `proxy_url` de sus `SettingsValues` antes de `build`; no es un campo de ningún esquema, así que nunca se guarda por proveedor. Las conexiones a `localhost` no pasan por el proxy (Ollama, LM Studio). El usuario y la clave del proxy no van en el `config.toml`: la clave irá en el Administrador de credenciales (proveedor `proxy`, clave `password`). El WebSocket de Edge TTS todavía no usa el proxy.
+Hay un solo proxy, global: `AppConfig.proxy`. La app lo pasa a cada proveedor de traducción (oficiales y no oficiales) como el valor `proxy_url` de sus `SettingsValues` antes de `build`; no es un campo de ningún esquema, así que nunca se guarda por proveedor ni aparece en la ventana de configuración. Admite `http://`, `https://` y `socks5://` (feature `socks` de reqwest). Las conexiones a `localhost` no pasan por el proxy (Ollama, LM Studio). El usuario y la clave del proxy no van en el `config.toml`: la clave irá en el Administrador de credenciales (proveedor `proxy`, clave `password`). El WebSocket de Edge TTS todavía no usa el proxy.
 
 ## Datos en disco
 

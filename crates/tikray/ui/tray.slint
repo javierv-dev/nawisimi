@@ -3,8 +3,9 @@ export component TrayIcon inherits SystemTrayIcon {
     tooltip: "tikray";
 
     callback open-window();
-    // Solo para la prueba 1 del prototipo: da 3 s para cambiar a otra app y comprobar que conserva el foco.
-    callback open-without-focus-later();
+    callback open-settings();
+    callback open-history();
+    callback open-about();
     callback quit();
 
     // Clic izquierdo sobre el ícono.
@@ -12,16 +13,24 @@ export component TrayIcon inherits SystemTrayIcon {
 
     Menu {
         MenuItem {
-            title: @tr("Open window");
+            title: @tr("Abrir");
             activated => { root.open-window(); }
         }
         MenuItem {
-            title: @tr("Show without focus in 3 s");
-            activated => { root.open-without-focus-later(); }
+            title: @tr("Configuración");
+            activated => { root.open-settings(); }
+        }
+        MenuItem {
+            title: @tr("Historial");
+            activated => { root.open-history(); }
+        }
+        MenuItem {
+            title: @tr("Acerca de");
+            activated => { root.open-about(); }
         }
         MenuSeparator { }
         MenuItem {
-            title: @tr("Quit");
+            title: @tr("Salir");
             activated => { root.quit(); }
         }
     }

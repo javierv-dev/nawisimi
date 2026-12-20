@@ -108,3 +108,45 @@ export component PrimaryButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
 }
+
+// Botón secundario: borde fino y fondo transparente. `danger` lo pinta con el color de error
+// (borrar, quitar claves).
+export component SecondaryButton inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> enabled: true;
+    in property <bool> danger;
+    callback clicked();
+    height: 30px;
+    min-width: 80px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: danger ? Theme.error.transparentize(50%) : Theme.border;
+    background: touch.has-hover && enabled ? (danger ? Theme.error-soft : Theme.subtle) : transparent;
+    opacity: enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        spacing: 6px;
+        if root.glyph != "": Glyph {
+            text: root.glyph;
+            font-size: 12px;
+            color: root.danger ? Theme.error : Theme.text;
+        }
+        Text {
+            text: root.text;
+            color: root.danger ? Theme.error : Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

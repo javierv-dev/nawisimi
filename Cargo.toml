@@ -6,6 +6,7 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/javierv-dev/tikray"
 
 [workspace.dependencies]
 tikray-core = { path = "crates/tikray-core" }
@@ -23,7 +24,8 @@ tokio-tungstenite = "0.30"
 toml = "1"
 uuid = "1"
 futures-util = "0.3"
-reqwest = { version = "0.13", features = ["json", "stream"] }
+# `socks`: el proxy global admite socks5:// (ver views/settings.rs).
+reqwest = { version = "0.13", features = ["json", "stream", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

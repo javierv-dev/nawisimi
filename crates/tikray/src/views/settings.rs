@@ -1,8 +1,1726 @@
-//! Ventana de configuración. Esqueleto: la completa la tarea de H6 (configuración).
+//! Ventana de configuración: General, Servicios y Atajos.
+//!
+//! Cada sección se guarda por separado con su botón «Guardar». Las excepciones son las acciones de
+//! la lista de servicios (activar, desactivar y ordenar), que se aplican al instante porque no
+//! tienen nada que validar. Las ediciones sin guardar se pierden al cerrar la ventana.
+//!
+//! Las API keys nunca se muestran: el campo de un secreto queda vacío y solo indica si ya hay una
+//! guardada. Ningún mensaje ni registro incluye valores del formulario.
+
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::platform::windows::WindowExtWindows;
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
+use tikray_core::Lang;
+use tikray_core::settings_schema::{FieldKind, SettingValue, SettingsSchema, SettingsValues};
+use tikray_core::{ProviderDescriptor, TranslateProvider};
+use tikray_platform_windows::hotkeys::Hotkey;
+use tikray_storage::{Shortcuts, ThemeMode};
+
+use super::langs::{LANGS_BY_NAME, lang_name};
+use crate::app;
+use crate::registry;
+use crate::ui::{FormFieldKind, FormFieldRow, ServiceRow, SettingsWindow, ShortcutRow};
+
+/// Servicios sin API oficial: la interfaz avisa que pueden dejar de funcionar.
+const UNOFFICIAL_SERVICES: [&str; 2] = ["google-web", "microsoft-edge"];
+
+const THEMES: [(&str, ThemeMode); 3] = [
+    ("Sistema", ThemeMode::System),
+    ("Claro", ThemeMode::Light),
+    ("Oscuro", ThemeMode::Dark),
+];
+
+const SHORTCUT_LABELS: [&str; 4] = [
+    "Abrir la ventana para escribir",
+    "Traducir el texto seleccionado",
+    "Copiar el texto de una región de la pantalla (OCR)",
+    "Traducir una región de la pantalla",
+];
+
+thread_local! {
+    // Una sola ventana de configuración: abrirla de nuevo la trae al frente.
+    static VIEW: RefCell<Option<Rc<SettingsView>>> = const { RefCell::new(None) };
+}
 
 /// Abre la ventana de configuración (o la trae al frente si ya está abierta).
-pub fn open() {}
+pub fn open() {
+    present(None);
+}
 
 /// Abre la configuración en la sección de un servicio (menú ⋯ de su tarjeta y tarjetas de
 /// servicios con error).
-pub fn open_at_provider(_provider_id: &str) {}
+pub fn open_at_provider(provider_id: &str) {
+    present(Some(provider_id));
+}
+
+/// Actualiza el tema de la ventana si está abierta (lo llama la propia ventana al guardar).
+pub(super) fn refresh_theme() {
+    let view = VIEW.with(|cell| cell.borrow().clone());
+    if let Some(view) = view {
+        view.ui
+            .global::<crate::ui::Theme>()
+            .set_dark(super::is_dark());
+    }
+}
+
+/// Etiqueta de un campo del esquema en español. Los proveedores las declaran en inglés; si una no
+/// está aquí se muestra tal cual (hay una prueba que avisa cuando falta alguna).
+fn label_es(label: &str) -> String {
+    let translated = match label {
+        "API key" => "Clave de API",
+        "English variant" => "Variante de inglés",
+        "Portuguese variant" => "Variante de portugués",
+        "Custom server URL (optional)" => "URL de un servidor propio (opcional)",
+        "Base URL" => "URL base",
+        "Base URL (for testing)" => "URL base (para pruebas)",
+        "Model" => "Modelo",
+        "Temperature (0 to 2, empty = server default)" => {
+            "Temperatura (0 a 2; vacío = la del servidor)"
+        }
+        "System prompt (optional; {target}, {alternate} and {source} are replaced)" => {
+            "Instrucción del sistema (opcional; {target}, {alternate} y {source} se reemplazan)"
+        }
+        "Voice (for example es-MX-JorgeNeural)" => "Voz (por ejemplo es-MX-JorgeNeural)",
+        other => other,
+    };
+    translated.to_owned()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Validaciones (lógica pura)
+// ---------------------------------------------------------------------------------------------
+
+/// Comprueba que `text` sea una dirección `esquema://servidor[:puerto][/ruta]` sin usuario ni
+/// clave: el `config.toml` no es un lugar seguro para ellos. Los mensajes nunca repiten el texto:
+/// podría llevar una clave.
+fn validate_url(text: &str, schemes: &[&str]) -> Result<(), String> {
+    let text = text.trim();
+    let accepted = schemes
+        .iter()
+        .map(|scheme| format!("{scheme}://"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if text.chars().any(char::is_whitespace) {
+        return Err("La dirección no puede tener espacios.".to_owned());
+    }
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return Err(format!(
+            "Escribe la dirección completa, que empiece con {accepted}"
+        ));
+    };
+    if !schemes
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(scheme))
+    {
+        return Err(format!("La dirección debe empezar con {accepted}"));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (has_userinfo, host_port) = match authority.rsplit_once('@') {
+        Some((_, host_port)) => (true, host_port),
+        None => (false, authority),
+    };
+    if has_userinfo {
+        return Err("Quita el usuario y la clave de la dirección: aquí no se guardan.".to_owned());
+    }
+    let (host, port) = split_host_port(host_port)?;
+    if host.is_empty() {
+        return Err("Falta el nombre del servidor.".to_owned());
+    }
+    if let Some(port) = port
+        && !matches!(port.parse::<u16>(), Ok(1..))
+    {
+        return Err("El puerto debe ser un número entre 1 y 65535.".to_owned());
+    }
+    Ok(())
+}
+
+/// Separa `servidor:puerto`, con IPv6 entre corchetes (`[::1]:8080`).
+fn split_host_port(text: &str) -> Result<(&str, Option<&str>), String> {
+    if let Some(rest) = text.strip_prefix('[') {
+        let (host, after) = rest
+            .split_once(']')
+            .ok_or_else(|| "Falta cerrar el corchete de la dirección IPv6.".to_owned())?;
+        return match after {
+            "" => Ok((host, None)),
+            _ => after
+                .strip_prefix(':')
+                .map(|port| (host, Some(port)))
+                .ok_or_else(|| "Después de ] solo puede ir el puerto.".to_owned()),
+        };
+    }
+    match text.rsplit_once(':') {
+        Some((host, _)) if host.contains(':') => {
+            Err("Una dirección IPv6 va entre corchetes, por ejemplo [::1].".to_owned())
+        }
+        Some((host, port)) => Ok((host, Some(port))),
+        None => Ok((text, None)),
+    }
+}
+
+/// Valida el proxy: vacío es «sin proxy» (`None`); si no, una URL http, https o socks5 sin
+/// usuario ni clave (el `config.toml` no es un lugar seguro para ellos).
+fn validate_proxy(text: &str) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    validate_url(text, &["http", "https", "socks5"])?;
+    Ok(Some(text.to_owned()))
+}
+
+/// Resultado de revisar los cuatro atajos.
+#[derive(Debug, PartialEq, Eq)]
+struct ShortcutCheck {
+    /// Texto normalizado de cada atajo (`alt+shift+t` → `Alt+Shift+T`); vacío si no hay atajo.
+    canonical: Vec<String>,
+    /// Un mensaje por atajo; vacío si está bien.
+    errors: Vec<String>,
+}
+
+impl ShortcutCheck {
+    fn is_ok(&self) -> bool {
+        self.errors.iter().all(String::is_empty)
+    }
+}
+
+/// Valida los atajos con el mismo lector que usa el registro de teclas y busca repetidos. Un
+/// texto vacío es «sin atajo» y puede repetirse.
+fn validate_shortcuts(labels: &[&str], texts: &[String]) -> ShortcutCheck {
+    let mut canonical = Vec::new();
+    let mut errors = Vec::new();
+    let mut parsed: Vec<Option<Hotkey>> = Vec::new();
+    for text in texts {
+        let text = text.trim();
+        if text.is_empty() {
+            canonical.push(String::new());
+            parsed.push(None);
+            errors.push(String::new());
+            continue;
+        }
+        match Hotkey::parse(text) {
+            Ok(hotkey) => {
+                let duplicate = parsed
+                    .iter()
+                    .position(|other| *other == Some(hotkey))
+                    .and_then(|other| labels.get(other));
+                errors.push(duplicate.map_or_else(String::new, |label| {
+                    format!("Ya se usa en «{label}». Elige otra combinación.")
+                }));
+                canonical.push(canonical_shortcut(text));
+                parsed.push(Some(hotkey));
+            }
+            Err(_) => {
+                errors.push(
+                    "Combinación no válida. Usa uno o más modificadores (Ctrl, Alt, Shift, Win) \
+                     y una tecla (A–Z, 0–9, F1–F24 o Space), por ejemplo Alt+Shift+T."
+                        .to_owned(),
+                );
+                canonical.push(text.to_owned());
+                parsed.push(None);
+            }
+        }
+    }
+    ShortcutCheck { canonical, errors }
+}
+
+/// Mensaje tras guardar los atajos: «Guardado.» solo si todos quedaron registrados.
+fn saved_shortcuts_message(unregistered: &crate::hotkeys::Unregistered) -> String {
+    if unregistered.listener_failed {
+        return "Guardado, pero no se pudo iniciar la escucha de atajos. Reinicia tikray."
+            .to_owned();
+    }
+    match unregistered.shortcuts.as_slice() {
+        [] => "Guardado.".to_owned(),
+        [one] => format!("Guardado, pero este atajo ya lo usa otra app: {one}"),
+        many => format!(
+            "Guardado, pero estos atajos ya los usa otra app: {}",
+            many.join(", ")
+        ),
+    }
+}
+
+/// Escribe un atajo ya válido con mayúsculas y orden fijos: `Ctrl+Alt+Shift+Win+Tecla`.
+fn canonical_shortcut(text: &str) -> String {
+    let (mut ctrl, mut alt, mut shift, mut win) = (false, false, false, false);
+    let mut key = String::new();
+    for part in text.split('+').map(str::trim) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "alt" => alt = true,
+            "shift" => shift = true,
+            "win" => win = true,
+            "space" => key = "Space".to_owned(),
+            other => key = other.to_ascii_uppercase(),
+        }
+    }
+    let mut parts = Vec::new();
+    for (on, name) in [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift"), (win, "Win")] {
+        if on {
+            parts.push(name.to_owned());
+        }
+    }
+    parts.push(key);
+    parts.join("+")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lista de servicios (lógica pura)
+// ---------------------------------------------------------------------------------------------
+
+/// Un servicio en la lista, en el orden en que se muestra.
+#[derive(Debug, PartialEq, Eq)]
+struct ServiceEntry {
+    id: String,
+    enabled: bool,
+}
+
+/// Primero los activos, en el orden de la configuración; luego los demás, en el del registro. Un
+/// id activo que este binario no conoce (por ejemplo, de una edición con más servicios) se omite.
+fn ordered_services(enabled: &[String], all: &[&str]) -> Vec<ServiceEntry> {
+    let mut list: Vec<ServiceEntry> = Vec::new();
+    for id in enabled {
+        if all.contains(&id.as_str()) && !list.iter().any(|entry| entry.id == *id) {
+            list.push(ServiceEntry {
+                id: id.clone(),
+                enabled: true,
+            });
+        }
+    }
+    for id in all {
+        if !list.iter().any(|entry| entry.id == *id) {
+            list.push(ServiceEntry {
+                id: (*id).to_owned(),
+                enabled: false,
+            });
+        }
+    }
+    list
+}
+
+/// Activa (al final de la lista) o desactiva un servicio. Los ids desconocidos no se tocan: son
+/// del usuario aunque esta edición no los incluya.
+fn set_enabled(enabled: &mut Vec<String>, id: &str, on: bool) {
+    if on {
+        if !enabled.iter().any(|candidate| candidate == id) {
+            enabled.push(id.to_owned());
+        }
+    } else {
+        enabled.retain(|candidate| candidate != id);
+    }
+}
+
+/// Mueve un servicio activo `delta` lugares (-1 sube, 1 baja) entre los activos que `known`
+/// reconoce. Devuelve `false` si ya está en el borde.
+fn move_enabled(
+    enabled: &mut [String],
+    id: &str,
+    delta: i32,
+    known: impl Fn(&str) -> bool,
+) -> bool {
+    let positions: Vec<usize> = (0..enabled.len())
+        .filter(|&index| known(&enabled[index]))
+        .collect();
+    let Some(current) = positions.iter().position(|&index| enabled[index] == id) else {
+        return false;
+    };
+    let target = if delta < 0 {
+        current.checked_sub(1)
+    } else {
+        Some(current + 1).filter(|&next| next < positions.len())
+    };
+    let Some(target) = target else {
+        return false;
+    };
+    enabled.swap(positions[current], positions[target]);
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// Formulario de un servicio (lógica pura)
+// ---------------------------------------------------------------------------------------------
+
+/// Lo que el usuario tiene escrito en un campo.
+#[derive(Debug, Clone, PartialEq)]
+enum Input {
+    /// Texto, URL, número y secreto: se interpretan al guardar.
+    Text(String),
+    Select(usize),
+    Toggle(bool),
+}
+
+struct FieldState {
+    key: &'static str,
+    label: String,
+    kind: FieldKind,
+    required: bool,
+    input: Input,
+    /// Para un secreto: ya hay uno guardado. El campo nunca lo muestra.
+    has_secret: bool,
+    error: String,
+}
+
+struct FormState {
+    provider_id: String,
+    title: String,
+    note: String,
+    schema: SettingsSchema,
+    fields: Vec<FieldState>,
+}
+
+impl FormState {
+    /// `values` trae los valores guardados con los defectos del esquema aplicados.
+    fn new(
+        provider_id: &str,
+        title: &str,
+        note: String,
+        schema: SettingsSchema,
+        values: &SettingsValues,
+    ) -> Self {
+        let fields = schema
+            .fields
+            .iter()
+            .map(|field| {
+                let input = match &field.kind {
+                    FieldKind::Text { .. } | FieldKind::Url { .. } => {
+                        Input::Text(values.text(field.key).unwrap_or_default().to_owned())
+                    }
+                    // Nunca se vuelca un secreto guardado en el formulario.
+                    FieldKind::Secret => Input::Text(String::new()),
+                    FieldKind::Number { .. } => Input::Text(
+                        values
+                            .number(field.key)
+                            .map(format_number)
+                            .unwrap_or_default(),
+                    ),
+                    FieldKind::Select { options, default } => Input::Select(
+                        options
+                            .iter()
+                            .position(|option| Some(option.as_str()) == values.text(field.key))
+                            .unwrap_or(*default),
+                    ),
+                    FieldKind::Toggle { default } => {
+                        Input::Toggle(values.toggle(field.key).unwrap_or(*default))
+                    }
+                };
+                FieldState {
+                    key: field.key,
+                    label: label_es(field.label),
+                    kind: field.kind.clone(),
+                    required: field.required,
+                    input,
+                    has_secret: field.kind == FieldKind::Secret && values.text(field.key).is_some(),
+                    error: String::new(),
+                }
+            })
+            .collect();
+        Self {
+            provider_id: provider_id.to_owned(),
+            title: title.to_owned(),
+            note,
+            schema,
+            fields,
+        }
+    }
+
+    /// Interpreta lo escrito. Devuelve `None` si algún valor no es válido (con el error en su
+    /// campo). Si todo es válido devuelve los valores y las etiquetas de los campos obligatorios
+    /// que siguen vacíos; esos no impiden guardar, pero se marcan.
+    fn collect(&mut self) -> Option<(SettingsValues, Vec<String>)> {
+        let mut entries: Vec<(String, SettingValue)> = Vec::new();
+        let mut valid = true;
+        for field in &mut self.fields {
+            field.error.clear();
+            match (&field.kind, &field.input) {
+                (FieldKind::Text { .. } | FieldKind::Secret, Input::Text(text)) => {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        entries.push((field.key.to_owned(), SettingValue::Text(text.to_owned())));
+                    }
+                }
+                (FieldKind::Url { .. }, Input::Text(text)) => {
+                    let text = text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    match validate_url(text, &["http", "https"]) {
+                        Ok(()) => entries
+                            .push((field.key.to_owned(), SettingValue::Text(text.to_owned()))),
+                        Err(message) => {
+                            field.error = message;
+                            valid = false;
+                        }
+                    }
+                }
+                (FieldKind::Number { min, max, .. }, Input::Text(text)) => {
+                    let text = text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    match parse_number(text, *min, *max) {
+                        Some(number) => {
+                            entries.push((field.key.to_owned(), SettingValue::Number(number)));
+                        }
+                        None => {
+                            field.error = format!(
+                                "Escribe un número entre {} y {}.",
+                                format_number(*min),
+                                format_number(*max)
+                            );
+                            valid = false;
+                        }
+                    }
+                }
+                (FieldKind::Select { options, .. }, Input::Select(index)) => {
+                    if let Some(option) = options.get(*index) {
+                        entries.push((field.key.to_owned(), SettingValue::Text(option.clone())));
+                    }
+                }
+                (FieldKind::Toggle { .. }, Input::Toggle(on)) => {
+                    entries.push((field.key.to_owned(), SettingValue::Toggle(*on)));
+                }
+                _ => {}
+            }
+        }
+        if !valid {
+            return None;
+        }
+        let values = SettingsValues::with_defaults(&self.schema, entries);
+        let missing: Vec<&str> = values.missing(&self.schema);
+        let mut missing_labels = Vec::new();
+        for field in &mut self.fields {
+            // Un secreto vacío con otro ya guardado conserva el guardado: no falta nada.
+            let covered = field.has_secret && field.kind == FieldKind::Secret;
+            if missing.contains(&field.key) && !covered {
+                field.error = "Falta completar este campo.".to_owned();
+                missing_labels.push(field.label.clone());
+            }
+        }
+        Some((values, missing_labels))
+    }
+
+    fn rows(&self) -> Vec<FormFieldRow> {
+        self.fields
+            .iter()
+            .map(|field| {
+                let (kind, text, placeholder, options, selected, toggle) =
+                    match (&field.kind, &field.input) {
+                        (FieldKind::Secret, Input::Text(text)) => (
+                            FormFieldKind::Secret,
+                            text.clone(),
+                            if field.has_secret {
+                                "Vacío = conservar la guardada"
+                            } else {
+                                "Pega aquí la clave"
+                            }
+                            .to_owned(),
+                            Vec::new(),
+                            0,
+                            false,
+                        ),
+                        (FieldKind::Select { options, .. }, Input::Select(index)) => (
+                            FormFieldKind::Select,
+                            String::new(),
+                            String::new(),
+                            options.clone(),
+                            i32::try_from(*index).unwrap_or(0),
+                            false,
+                        ),
+                        (FieldKind::Toggle { .. }, Input::Toggle(on)) => (
+                            FormFieldKind::Toggle,
+                            String::new(),
+                            String::new(),
+                            Vec::new(),
+                            0,
+                            *on,
+                        ),
+                        (FieldKind::Number { .. }, Input::Text(text)) => (
+                            FormFieldKind::Number,
+                            text.clone(),
+                            String::new(),
+                            Vec::new(),
+                            0,
+                            false,
+                        ),
+                        (kind, Input::Text(text)) => (
+                            FormFieldKind::Text,
+                            text.clone(),
+                            text_placeholder(kind),
+                            Vec::new(),
+                            0,
+                            false,
+                        ),
+                        _ => (
+                            FormFieldKind::Text,
+                            String::new(),
+                            String::new(),
+                            Vec::new(),
+                            0,
+                            false,
+                        ),
+                    };
+                FormFieldRow {
+                    kind,
+                    label: field.label.as_str().into(),
+                    required: field.required,
+                    text: text.as_str().into(),
+                    placeholder: placeholder.as_str().into(),
+                    options: ModelRc::new(VecModel::from(
+                        options
+                            .iter()
+                            .map(|option| SharedString::from(option.as_str()))
+                            .collect::<Vec<_>>(),
+                    )),
+                    selected,
+                    toggle,
+                    has_secret: field.has_secret,
+                    error: field.error.as_str().into(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Sugerencia gris de un campo de texto vacío.
+fn text_placeholder(kind: &FieldKind) -> String {
+    match kind {
+        FieldKind::Url { .. } => "https://…".to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// Lee un número con punto o coma decimal; `None` si no es un número o sale del rango.
+fn parse_number(text: &str, min: f64, max: f64) -> Option<f64> {
+    let number: f64 = text.trim().replace(',', ".").parse().ok()?;
+    (number.is_finite() && (min..=max).contains(&number)).then_some(number)
+}
+
+/// `2` en vez de `2.0`.
+fn format_number(value: f64) -> String {
+    format!("{value}")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ventana
+// ---------------------------------------------------------------------------------------------
+
+struct State {
+    translators: Vec<ProviderDescriptor<dyn TranslateProvider>>,
+    /// Ids de las filas de la lista, en el orden en que se muestran.
+    row_ids: Vec<String>,
+    selected: Option<String>,
+    form: Option<FormState>,
+    form_message: Option<(String, bool)>,
+    shortcut_texts: Vec<String>,
+    shortcut_errors: Vec<String>,
+}
+
+struct SettingsView {
+    ui: SettingsWindow,
+    state: RefCell<State>,
+}
+
+fn present(provider_id: Option<&str>) {
+    let view = VIEW.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            match SettingsView::new() {
+                Ok(view) => *slot = Some(view),
+                Err(error) => eprintln!("no se pudo crear la ventana de configuración: {error}"),
+            }
+        }
+        slot.clone()
+    });
+    if let Some(view) = view {
+        view.present(provider_id);
+    }
+}
+
+/// Trae una ventana de Slint al frente: la crea sin activarla y sin ícono en la barra de tareas
+/// (ajustes de `main.rs` pensados para la ventana principal), así que aquí se corrigen.
+pub(super) fn bring_to_front<C: ComponentHandle + 'static>(ui: &C) {
+    fn focus(window: &slint::Window) {
+        window.with_winit_window(|window| {
+            window.set_skip_taskbar(false);
+            window.set_minimized(false);
+            window.focus_window();
+        });
+    }
+    focus(ui.window());
+    // La primera vez la ventana nativa existe recién en la siguiente vuelta del event loop.
+    let weak = ui.as_weak();
+    Timer::single_shot(Duration::ZERO, move || {
+        if let Some(ui) = weak.upgrade() {
+            focus(ui.window());
+        }
+    });
+}
+
+fn with_view(weak: &Weak<SettingsView>, action: impl FnOnce(&SettingsView)) {
+    if let Some(view) = weak.upgrade() {
+        action(&view);
+    }
+}
+
+fn strings(items: impl IntoIterator<Item = impl AsRef<str>>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(
+        items
+            .into_iter()
+            .map(|item| SharedString::from(item.as_ref()))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+impl SettingsView {
+    fn new() -> Result<Rc<Self>, slint::PlatformError> {
+        let ui = SettingsWindow::new()?;
+        let view = Rc::new(Self {
+            ui,
+            state: RefCell::new(State {
+                translators: registry::translate_descriptors(),
+                row_ids: Vec::new(),
+                selected: None,
+                form: None,
+                form_message: None,
+                shortcut_texts: Vec::new(),
+                shortcut_errors: Vec::new(),
+            }),
+        });
+        view.connect();
+        Ok(view)
+    }
+
+    fn connect(self: &Rc<Self>) {
+        let ui = &self.ui;
+        let weak = Rc::downgrade(self);
+        ui.on_save_general({
+            let weak = weak.clone();
+            move || with_view(&weak, SettingsView::save_general)
+        });
+        ui.on_select_service({
+            let weak = weak.clone();
+            move |index| with_view(&weak, |view| view.select_row(index))
+        });
+        ui.on_toggle_service({
+            let weak = weak.clone();
+            move |index, on| with_view(&weak, |view| view.toggle_service(index, on))
+        });
+        ui.on_move_service({
+            let weak = weak.clone();
+            move |index, delta| with_view(&weak, |view| view.move_service(index, delta))
+        });
+        ui.on_field_edited({
+            let weak = weak.clone();
+            move |index, text| {
+                with_view(&weak, |view| {
+                    view.set_input(index, |_| Input::Text(text.to_string()));
+                });
+            }
+        });
+        ui.on_field_selected({
+            let weak = weak.clone();
+            move |index, selected| {
+                with_view(&weak, |view| {
+                    view.set_input(index, |_| {
+                        Input::Select(usize::try_from(selected).unwrap_or(0))
+                    });
+                });
+            }
+        });
+        ui.on_field_toggled({
+            let weak = weak.clone();
+            move |index, on| {
+                with_view(&weak, |view| view.set_input(index, |_| Input::Toggle(on)));
+            }
+        });
+        ui.on_clear_secret({
+            let weak = weak.clone();
+            move |index| with_view(&weak, |view| view.clear_secret(index))
+        });
+        ui.on_save_service({
+            let weak = weak.clone();
+            move || with_view(&weak, SettingsView::save_service)
+        });
+        ui.on_shortcut_edited({
+            let weak = weak.clone();
+            move |index, text| {
+                with_view(&weak, |view| {
+                    let mut state = view.state.borrow_mut();
+                    if let Some(slot) = usize::try_from(index)
+                        .ok()
+                        .and_then(|index| state.shortcut_texts.get_mut(index))
+                    {
+                        *slot = text.to_string();
+                    }
+                });
+            }
+        });
+        ui.on_save_shortcuts({
+            let weak = weak.clone();
+            move || with_view(&weak, SettingsView::save_shortcuts)
+        });
+        ui.on_reset_shortcuts(move || with_view(&weak, SettingsView::reset_shortcuts));
+    }
+
+    /// Muestra la ventana con los valores guardados, o la trae al frente si ya está abierta (sin
+    /// tocar lo que el usuario esté editando).
+    fn present(&self, provider_id: Option<&str>) {
+        let visible = self.ui.window().is_visible();
+        if !visible {
+            self.ui.set_section(0);
+            self.state.borrow_mut().selected = None;
+            self.refresh_all();
+        }
+        if let Some(provider_id) = provider_id {
+            self.ui.set_section(1);
+            self.select_provider(provider_id);
+        }
+        self.ui
+            .global::<crate::ui::Theme>()
+            .set_dark(super::is_dark());
+        if let Err(error) = self.ui.show() {
+            eprintln!("no se pudo mostrar la configuración: {error}");
+            return;
+        }
+        bring_to_front(&self.ui);
+    }
+
+    fn refresh_all(&self) {
+        self.refresh_general();
+        self.refresh_services();
+        self.reload_form();
+        self.refresh_shortcuts_from_config();
+    }
+
+    // --- General --------------------------------------------------------------------------
+
+    fn refresh_general(&self) {
+        let config = app::core().config();
+        let voices = registry::tts_descriptors();
+        self.ui
+            .set_language_names(strings(LANGS_BY_NAME.iter().map(|lang| lang_name(*lang))));
+        self.ui
+            .set_theme_names(strings(THEMES.iter().map(|(name, _)| *name)));
+        self.ui
+            .set_voice_names(strings(voices.iter().map(|voice| voice.display_name)));
+        self.ui.set_target_index(lang_index(config.target_lang));
+        self.ui
+            .set_alternate_index(lang_index(config.alternate_lang));
+        self.ui.set_theme_index(
+            THEMES
+                .iter()
+                .position(|(_, mode)| *mode == config.theme)
+                .and_then(|index| i32::try_from(index).ok())
+                .unwrap_or(0),
+        );
+        // Una voz desconocida cae en la de Windows, igual que `app::build_tts`.
+        let voice = voices
+            .iter()
+            .position(|voice| voice.id == config.tts_provider)
+            .or_else(|| {
+                voices
+                    .iter()
+                    .position(|voice| voice.id == registry::WINDOWS_SPEECH.id)
+            })
+            .and_then(|index| i32::try_from(index).ok())
+            .unwrap_or(0);
+        self.ui.set_voice_index(voice);
+        self.ui
+            .set_proxy_text(config.proxy.as_deref().unwrap_or_default().into());
+        self.ui.set_general_message("".into());
+    }
+
+    fn save_general(&self) {
+        let target = lang_at(self.ui.get_target_index());
+        let alternate = lang_at(self.ui.get_alternate_index());
+        let proxy = match validate_proxy(self.ui.get_proxy_text().as_str()) {
+            Ok(proxy) => proxy,
+            Err(message) => {
+                self.set_general_message(&format!("Proxy no válido. {message}"), true);
+                return;
+            }
+        };
+        let theme = usize::try_from(self.ui.get_theme_index())
+            .ok()
+            .and_then(|index| THEMES.get(index))
+            .map_or(ThemeMode::System, |(_, mode)| *mode);
+        let voices = registry::tts_descriptors();
+        let voice = usize::try_from(self.ui.get_voice_index())
+            .ok()
+            .and_then(|index| voices.get(index))
+            .map_or(registry::WINDOWS_SPEECH.id, |voice| voice.id);
+
+        let result = app::core().update_config(|config| {
+            config.target_lang = target;
+            config.alternate_lang = alternate;
+            config.theme = theme;
+            config.tts_provider = voice.to_owned();
+            config.proxy = proxy;
+        });
+        match result {
+            Ok(()) => {
+                self.set_general_message("Guardado.", false);
+                super::main_window::config_changed();
+                refresh_all_themes();
+            }
+            Err(error) => self.set_general_message(&format!("No se pudo guardar: {error:#}"), true),
+        }
+    }
+
+    fn set_general_message(&self, text: &str, is_error: bool) {
+        self.ui.set_general_message(text.into());
+        self.ui.set_general_message_is_error(is_error);
+    }
+
+    // --- Servicios ------------------------------------------------------------------------
+
+    fn refresh_services(&self) {
+        let config = app::core().config();
+        let broken = app::core().broken_providers();
+        let mut state = self.state.borrow_mut();
+        let all: Vec<&str> = state.translators.iter().map(|d| d.id).collect();
+        let ordered = ordered_services(&config.enabled_providers, &all);
+        let enabled_count = ordered.iter().filter(|entry| entry.enabled).count();
+        let rows: Vec<ServiceRow> = ordered
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| {
+                let name = state
+                    .translators
+                    .iter()
+                    .find(|d| d.id == entry.id)
+                    .map_or(entry.id.as_str(), |d| d.display_name);
+                ServiceRow {
+                    id: entry.id.as_str().into(),
+                    name: name.into(),
+                    enabled: entry.enabled,
+                    selected: state.selected.as_deref() == Some(entry.id.as_str()),
+                    needs_setup: entry.enabled && broken.iter().any(|b| b.id == entry.id),
+                    can_move_up: entry.enabled && position > 0,
+                    can_move_down: entry.enabled && position + 1 < enabled_count,
+                }
+            })
+            .collect();
+        state.row_ids = ordered.into_iter().map(|entry| entry.id).collect();
+        drop(state);
+        self.ui.set_services(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn row_id(&self, index: i32) -> Option<String> {
+        let index = usize::try_from(index).ok()?;
+        self.state.borrow().row_ids.get(index).cloned()
+    }
+
+    fn select_row(&self, index: i32) {
+        if let Some(id) = self.row_id(index) {
+            self.select_provider(&id);
+        }
+    }
+
+    /// Elige un servicio y arma su formulario. Un id que no es de traducción se ignora.
+    fn select_provider(&self, provider_id: &str) {
+        {
+            let mut state = self.state.borrow_mut();
+            if !state.translators.iter().any(|d| d.id == provider_id) {
+                return;
+            }
+            state.selected = Some(provider_id.to_owned());
+            state.form_message = None;
+        }
+        self.reload_form();
+        self.refresh_services();
+    }
+
+    /// Vuelve a armar el formulario del servicio elegido con lo guardado.
+    fn reload_form(&self) {
+        let selected = self.state.borrow().selected.clone();
+        let descriptor = selected.as_deref().and_then(|id| {
+            self.state
+                .borrow()
+                .translators
+                .iter()
+                .find(|d| d.id == id)
+                .copied()
+        });
+        let Some(descriptor) = descriptor else {
+            self.state.borrow_mut().form = None;
+            self.show_form();
+            return;
+        };
+        let schema = (descriptor.settings_schema)();
+        let mut message = None;
+        let values = match app::core().provider_values(&schema, descriptor.id) {
+            Ok(values) => values,
+            Err(error) => {
+                message = Some((format!("No se pudo leer lo guardado: {error:#}"), true));
+                SettingsValues::with_defaults(&schema, [])
+            }
+        };
+        let note = if UNOFFICIAL_SERVICES.contains(&descriptor.id) {
+            "Servicio no oficial: no tiene una API pública y puede dejar de funcionar sin aviso."
+                .to_owned()
+        } else {
+            String::new()
+        };
+        let form = FormState::new(
+            descriptor.id,
+            descriptor.display_name,
+            note,
+            schema,
+            &values,
+        );
+        let mut state = self.state.borrow_mut();
+        state.form = Some(form);
+        if message.is_some() {
+            state.form_message = message;
+        }
+        drop(state);
+        self.show_form();
+    }
+
+    /// Pasa el estado del formulario a la ventana.
+    fn show_form(&self) {
+        let state = self.state.borrow();
+        match &state.form {
+            Some(form) => {
+                self.ui.set_has_selected_service(true);
+                self.ui.set_service_title(form.title.as_str().into());
+                self.ui.set_service_note(form.note.as_str().into());
+                self.ui
+                    .set_fields(ModelRc::new(VecModel::from(form.rows())));
+            }
+            None => {
+                self.ui.set_has_selected_service(false);
+                self.ui.set_service_title("".into());
+                self.ui.set_service_note("".into());
+                self.ui
+                    .set_fields(ModelRc::new(VecModel::from(Vec::<FormFieldRow>::new())));
+            }
+        }
+        let (text, is_error) = state.form_message.clone().unwrap_or_default();
+        self.ui.set_form_message(text.into());
+        self.ui.set_form_message_is_error(is_error);
+    }
+
+    fn set_form_message(&self, text: &str, is_error: bool) {
+        self.state.borrow_mut().form_message = Some((text.to_owned(), is_error));
+    }
+
+    /// Guarda lo escrito en un campo sin rearmar la lista: rearmarla le quitaría el foco.
+    fn set_input(&self, index: i32, change: impl FnOnce(&Input) -> Input) {
+        let mut state = self.state.borrow_mut();
+        let field = usize::try_from(index)
+            .ok()
+            .and_then(|index| state.form.as_mut()?.fields.get_mut(index));
+        if let Some(field) = field {
+            field.input = change(&field.input);
+        }
+    }
+
+    fn toggle_service(&self, index: i32, on: bool) {
+        let Some(id) = self.row_id(index) else { return };
+        let result = app::core().update_config(|config| {
+            set_enabled(&mut config.enabled_providers, &id, on);
+        });
+        match result {
+            Ok(()) => {
+                super::main_window::config_changed();
+                if on {
+                    // Al activarlo se abre su formulario: si le faltan datos, se ven enseguida.
+                    self.select_provider(&id);
+                } else {
+                    self.refresh_services();
+                }
+            }
+            Err(error) => {
+                self.set_form_message(&format!("No se pudo guardar: {error:#}"), true);
+                self.show_form();
+                self.refresh_services();
+            }
+        }
+    }
+
+    fn move_service(&self, index: i32, delta: i32) {
+        let Some(id) = self.row_id(index) else { return };
+        let known: Vec<&'static str> = self
+            .state
+            .borrow()
+            .translators
+            .iter()
+            .map(|d| d.id)
+            .collect();
+        let mut moved = false;
+        let result = app::core().update_config(|config| {
+            moved = move_enabled(&mut config.enabled_providers, &id, delta, |candidate| {
+                known.contains(&candidate)
+            });
+        });
+        match result {
+            Ok(()) => {
+                if moved {
+                    super::main_window::config_changed();
+                }
+            }
+            Err(error) => {
+                self.set_form_message(&format!("No se pudo guardar: {error:#}"), true);
+                self.show_form();
+            }
+        }
+        self.refresh_services();
+    }
+
+    fn save_service(&self) {
+        let outcome = {
+            let mut state = self.state.borrow_mut();
+            let Some(form) = state.form.as_mut() else {
+                return;
+            };
+            match form.collect() {
+                None => Err("Revisa los campos marcados.".to_owned()),
+                Some((values, missing)) => {
+                    let saved =
+                        app::core().save_provider_values(&form.schema, &form.provider_id, &values);
+                    match saved {
+                        Ok(()) => Ok(missing),
+                        Err(error) => Err(format!("No se pudo guardar: {error:#}")),
+                    }
+                }
+            }
+        };
+        match outcome {
+            Ok(missing) => {
+                self.finish_form_save();
+                if missing.is_empty() {
+                    self.set_form_message("Guardado.", false);
+                } else {
+                    self.set_form_message(
+                        &format!("Guardado. Falta completar: {}.", missing.join(", ")),
+                        true,
+                    );
+                }
+                super::main_window::config_changed();
+            }
+            Err(message) => self.set_form_message(&message, true),
+        }
+        self.show_form();
+        self.refresh_services();
+    }
+
+    /// Tras guardar: la clave escrita ya está en el almacén, así que el campo se vacía y pasa a
+    /// mostrar «Guardada».
+    fn finish_form_save(&self) {
+        let mut state = self.state.borrow_mut();
+        let Some(form) = state.form.as_mut() else {
+            return;
+        };
+        let saved = app::core()
+            .provider_values(&form.schema, &form.provider_id)
+            .ok();
+        for field in &mut form.fields {
+            if field.kind == FieldKind::Secret {
+                field.input = Input::Text(String::new());
+                if let Some(saved) = &saved {
+                    field.has_secret = saved.text(field.key).is_some();
+                }
+            }
+        }
+    }
+
+    fn clear_secret(&self, index: i32) {
+        let target = {
+            let state = self.state.borrow();
+            let field = usize::try_from(index)
+                .ok()
+                .and_then(|index| state.form.as_ref()?.fields.get(index));
+            state
+                .form
+                .as_ref()
+                .zip(field)
+                .map(|(form, field)| (form.provider_id.clone(), field.key))
+        };
+        let Some((provider_id, key)) = target else {
+            return;
+        };
+        match app::core().clear_secret(&provider_id, key) {
+            Ok(()) => {
+                let mut state = self.state.borrow_mut();
+                let field = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| state.form.as_mut()?.fields.get_mut(index));
+                if let Some(field) = field {
+                    field.has_secret = false;
+                }
+                drop(state);
+                self.set_form_message("Clave borrada.", false);
+                super::main_window::config_changed();
+            }
+            Err(error) => self.set_form_message(&format!("No se pudo borrar: {error:#}"), true),
+        }
+        self.show_form();
+        self.refresh_services();
+    }
+
+    // --- Atajos ---------------------------------------------------------------------------
+
+    fn refresh_shortcuts_from_config(&self) {
+        let shortcuts = app::core().config().shortcuts;
+        let mut state = self.state.borrow_mut();
+        state.shortcut_texts = shortcut_list(&shortcuts);
+        state.shortcut_errors = vec![String::new(); SHORTCUT_LABELS.len()];
+        drop(state);
+        self.ui.set_shortcuts_message("".into());
+        self.show_shortcuts();
+    }
+
+    fn show_shortcuts(&self) {
+        let state = self.state.borrow();
+        let rows: Vec<ShortcutRow> = SHORTCUT_LABELS
+            .iter()
+            .enumerate()
+            .map(|(index, label)| ShortcutRow {
+                label: (*label).into(),
+                text: state
+                    .shortcut_texts
+                    .get(index)
+                    .map_or("", String::as_str)
+                    .into(),
+                error: state
+                    .shortcut_errors
+                    .get(index)
+                    .map_or("", String::as_str)
+                    .into(),
+            })
+            .collect();
+        self.ui.set_shortcuts(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn save_shortcuts(&self) {
+        let texts = self.state.borrow().shortcut_texts.clone();
+        let check = validate_shortcuts(&SHORTCUT_LABELS, &texts);
+        if !check.is_ok() {
+            self.state.borrow_mut().shortcut_errors = check.errors;
+            self.ui
+                .set_shortcuts_message("Revisa los atajos marcados.".into());
+            self.ui.set_shortcuts_message_is_error(true);
+            self.show_shortcuts();
+            return;
+        }
+        let new = shortcuts_from_list(&check.canonical);
+        let changed = app::core().config().shortcuts != new;
+        match app::core().update_config(|config| config.shortcuts = new) {
+            Ok(()) => {
+                let mut unregistered = crate::hotkeys::Unregistered::default();
+                if changed {
+                    unregistered = crate::hotkeys::reload();
+                    super::main_window::config_changed();
+                }
+                let mut state = self.state.borrow_mut();
+                state.shortcut_texts = check.canonical;
+                state.shortcut_errors = vec![String::new(); SHORTCUT_LABELS.len()];
+                drop(state);
+                let message = saved_shortcuts_message(&unregistered);
+                self.ui
+                    .set_shortcuts_message_is_error(!unregistered.is_empty());
+                self.ui.set_shortcuts_message(message.into());
+            }
+            Err(error) => {
+                self.ui
+                    .set_shortcuts_message(format!("No se pudo guardar: {error:#}").into());
+                self.ui.set_shortcuts_message_is_error(true);
+            }
+        }
+        self.show_shortcuts();
+    }
+
+    fn reset_shortcuts(&self) {
+        let mut state = self.state.borrow_mut();
+        state.shortcut_texts = shortcut_list(&Shortcuts::default());
+        state.shortcut_errors = vec![String::new(); SHORTCUT_LABELS.len()];
+        drop(state);
+        self.ui
+            .set_shortcuts_message("Valores por defecto puestos; falta guardar.".into());
+        self.ui.set_shortcuts_message_is_error(false);
+        self.show_shortcuts();
+    }
+}
+
+/// Después de cambiar el tema, las demás ventanas abiertas lo siguen.
+fn refresh_all_themes() {
+    refresh_theme();
+    super::history::refresh_theme();
+    super::about::refresh_theme();
+}
+
+fn lang_index(lang: Lang) -> i32 {
+    LANGS_BY_NAME
+        .iter()
+        .position(|candidate| *candidate == lang)
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(0)
+}
+
+fn lang_at(index: i32) -> Lang {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| LANGS_BY_NAME.get(index))
+        .copied()
+        .unwrap_or(Lang::Spanish)
+}
+
+fn shortcut_list(shortcuts: &Shortcuts) -> Vec<String> {
+    vec![
+        shortcuts.open_window.clone(),
+        shortcuts.translate_selection.clone(),
+        shortcuts.ocr_capture.clone(),
+        shortcuts.translate_capture.clone(),
+    ]
+}
+
+fn shortcuts_from_list(list: &[String]) -> Shortcuts {
+    let get = |index: usize| list.get(index).cloned().unwrap_or_default();
+    Shortcuts {
+        open_window: get(0),
+        translate_selection: get(1),
+        ocr_capture: get(2),
+        translate_capture: get(3),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use tikray_core::settings_schema::SettingsField;
+
+    use super::*;
+
+    fn text(value: &str) -> String {
+        value.to_owned()
+    }
+
+    // --- proxy y URL ---
+
+    #[test]
+    fn empty_proxy_means_no_proxy() {
+        assert_eq!(validate_proxy(""), Ok(None));
+        assert_eq!(validate_proxy("   "), Ok(None));
+    }
+
+    #[test]
+    fn accepts_http_https_and_socks5_proxies() {
+        for proxy in [
+            "http://127.0.0.1:8080",
+            "https://proxy.example.com",
+            "socks5://localhost:1080",
+            "HTTP://Proxy.Example.com:3128/",
+            "http://[::1]:8080",
+        ] {
+            assert_eq!(validate_proxy(proxy), Ok(Some(proxy.to_owned())), "{proxy}");
+        }
+        assert_eq!(
+            validate_proxy("  http://p.example.com:80  "),
+            Ok(Some(text("http://p.example.com:80")))
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_proxies() {
+        for proxy in [
+            "127.0.0.1:8080",
+            "ftp://proxy.example.com",
+            "http://",
+            "http://:8080",
+            "http://host:0",
+            "http://host:99999",
+            "http://host:abc",
+            "http://exa mple.com",
+            "http://::1",
+            "http://[::1",
+            "socks4://host:1080",
+        ] {
+            assert!(validate_proxy(proxy).is_err(), "{proxy}");
+        }
+    }
+
+    #[test]
+    fn proxy_cannot_carry_credentials_and_errors_do_not_echo_them() {
+        let error = validate_proxy("http://usuario:secreto@proxy.example.com:8080").unwrap_err();
+        assert!(error.contains("usuario y la clave"));
+        assert!(!error.contains("secreto"));
+    }
+
+    #[test]
+    fn service_urls_allow_http_and_https_only() {
+        assert!(validate_url("https://api.example.com/v1", &["http", "https"]).is_ok());
+        assert!(validate_url("http://localhost:11434/v1", &["http", "https"]).is_ok());
+        assert!(validate_url("socks5://host", &["http", "https"]).is_err());
+        assert!(validate_url("api.example.com", &["http", "https"]).is_err());
+    }
+
+    #[test]
+    fn service_urls_cannot_carry_credentials_and_errors_do_not_echo_them() {
+        for url in [
+            "https://usuario:secreto@api.example.com/v1",
+            "http://secreto@localhost:11434",
+        ] {
+            let error = validate_url(url, &["http", "https"]).unwrap_err();
+            assert!(error.contains("usuario y la clave"), "{error}");
+            assert!(!error.contains("secreto"), "{error}");
+        }
+        // Una arroba en la ruta o la consulta no es un usuario.
+        assert!(validate_url("https://api.example.com/v1?mail=a@b", &["http", "https"]).is_ok());
+    }
+
+    // --- atajos ---
+
+    #[test]
+    fn saved_message_names_the_shortcuts_that_failed() {
+        use crate::hotkeys::Unregistered;
+        assert_eq!(
+            saved_shortcuts_message(&Unregistered::default()),
+            "Guardado."
+        );
+        let one = Unregistered {
+            shortcuts: vec!["Alt+T".into()],
+            listener_failed: false,
+        };
+        assert!(saved_shortcuts_message(&one).contains("Alt+T"));
+        let two = Unregistered {
+            shortcuts: vec!["Alt+T".into(), "Ctrl+Q".into()],
+            listener_failed: false,
+        };
+        let message = saved_shortcuts_message(&two);
+        assert!(message.starts_with("Guardado, pero estos atajos ya los usa otra app: "));
+        assert!(message.contains("Alt+T, Ctrl+Q"));
+        let dead = Unregistered {
+            shortcuts: Vec::new(),
+            listener_failed: true,
+        };
+        assert!(!dead.is_empty());
+        assert!(saved_shortcuts_message(&dead).contains("escucha"));
+    }
+
+    fn labels() -> [&'static str; 4] {
+        ["Abrir", "Selección", "OCR", "Región"]
+    }
+
+    #[test]
+    fn default_shortcuts_are_valid_and_unchanged() {
+        let defaults = shortcut_list(&Shortcuts::default());
+        let check = validate_shortcuts(&labels(), &defaults);
+        assert!(check.is_ok(), "{check:?}");
+        assert_eq!(check.canonical, defaults);
+    }
+
+    #[test]
+    fn shortcuts_are_normalized() {
+        let check = validate_shortcuts(
+            &labels(),
+            &[
+                text("shift + alt + t"),
+                text("ctrl+f5"),
+                text("win+SPACE"),
+                text(""),
+            ],
+        );
+        assert!(check.is_ok(), "{check:?}");
+        assert_eq!(check.canonical, ["Alt+Shift+T", "Ctrl+F5", "Win+Space", ""]);
+    }
+
+    #[test]
+    fn empty_shortcuts_are_allowed_and_may_repeat() {
+        let check = validate_shortcuts(&labels(), &[text(""), text(""), text("Alt+T"), text("")]);
+        assert!(check.is_ok(), "{check:?}");
+    }
+
+    #[test]
+    fn invalid_shortcuts_get_a_readable_error() {
+        let check = validate_shortcuts(
+            &labels(),
+            &[
+                text("T"),
+                text("Alt+"),
+                text("Alt+Shift+ñ"),
+                text("Alt+T+Y"),
+            ],
+        );
+        assert!(
+            check
+                .errors
+                .iter()
+                .all(|e| e.contains("Combinación no válida"))
+        );
+    }
+
+    #[test]
+    fn duplicates_are_reported_on_the_later_one_even_when_written_differently() {
+        let check = validate_shortcuts(
+            &labels(),
+            &[
+                text("Alt+Shift+T"),
+                text("shift+ALT+t"),
+                text("Alt+T"),
+                text("Alt+Y"),
+            ],
+        );
+        assert!(!check.is_ok());
+        assert_eq!(check.errors[0], "");
+        assert!(check.errors[1].contains("«Abrir»"), "{:?}", check.errors);
+        assert_eq!(check.errors[2], "");
+        assert_eq!(check.errors[3], "");
+    }
+
+    #[test]
+    fn shortcuts_round_trip_through_the_list() {
+        let shortcuts = Shortcuts::default();
+        assert_eq!(shortcuts_from_list(&shortcut_list(&shortcuts)), shortcuts);
+    }
+
+    // --- lista de servicios ---
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn enabled_services_come_first_in_config_order() {
+        let list = ordered_services(
+            &ids(&["deepl", "google-web"]),
+            &["google-web", "deepl", "x"],
+        );
+        let summary: Vec<(&str, bool)> = list.iter().map(|e| (e.id.as_str(), e.enabled)).collect();
+        assert_eq!(
+            summary,
+            [("deepl", true), ("google-web", true), ("x", false)]
+        );
+    }
+
+    #[test]
+    fn unknown_and_repeated_enabled_ids_are_not_listed() {
+        let list = ordered_services(&ids(&["fantasma", "deepl", "deepl"]), &["deepl"]);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].enabled);
+    }
+
+    #[test]
+    fn enabling_appends_and_disabling_keeps_unknown_ids() {
+        let mut enabled = ids(&["a", "fantasma"]);
+        set_enabled(&mut enabled, "b", true);
+        set_enabled(&mut enabled, "b", true);
+        assert_eq!(enabled, ids(&["a", "fantasma", "b"]));
+        set_enabled(&mut enabled, "a", false);
+        assert_eq!(enabled, ids(&["fantasma", "b"]));
+    }
+
+    #[test]
+    fn moving_skips_unknown_ids_and_stops_at_the_edges() {
+        let known = |id: &str| id != "fantasma";
+        let mut enabled = ids(&["a", "fantasma", "b", "c"]);
+        assert!(move_enabled(&mut enabled, "b", -1, known));
+        assert_eq!(enabled, ids(&["b", "fantasma", "a", "c"]));
+        assert!(!move_enabled(&mut enabled, "b", -1, known));
+        assert!(move_enabled(&mut enabled, "a", 1, known));
+        assert_eq!(enabled, ids(&["b", "fantasma", "c", "a"]));
+        assert!(!move_enabled(&mut enabled, "a", 1, known));
+        assert!(!move_enabled(&mut enabled, "no-esta", 1, known));
+    }
+
+    // --- formulario ---
+
+    fn field(key: &'static str, kind: FieldKind, required: bool) -> SettingsField {
+        SettingsField {
+            key,
+            label: "Label",
+            kind,
+            required,
+        }
+    }
+
+    fn schema() -> SettingsSchema {
+        SettingsSchema {
+            fields: vec![
+                field(
+                    "base_url",
+                    FieldKind::Url {
+                        default: Some("https://api.example.com".into()),
+                    },
+                    true,
+                ),
+                field("api_key", FieldKind::Secret, true),
+                field("model", FieldKind::Text { default: None }, true),
+                field(
+                    "variant",
+                    FieldKind::Select {
+                        options: vec!["American".into(), "British".into()],
+                        default: 0,
+                    },
+                    false,
+                ),
+                field(
+                    "temperature",
+                    FieldKind::Number {
+                        min: 0.0,
+                        max: 2.0,
+                        default: 0.3,
+                    },
+                    false,
+                ),
+                field("stream", FieldKind::Toggle { default: true }, false),
+            ],
+        }
+    }
+
+    fn form(saved: impl IntoIterator<Item = (String, SettingValue)>) -> FormState {
+        let values = SettingsValues::with_defaults(&schema(), saved);
+        FormState::new("demo", "Demo", String::new(), schema(), &values)
+    }
+
+    fn set_text(form: &mut FormState, key: &str, value: &str) {
+        let field = form.fields.iter_mut().find(|f| f.key == key);
+        if let Some(field) = field {
+            field.input = Input::Text(value.to_owned());
+        }
+    }
+
+    #[test]
+    fn the_form_starts_from_defaults_and_never_shows_a_saved_secret() {
+        let form = form([(
+            "api_key".to_owned(),
+            SettingValue::Text("sk-secreta".into()),
+        )]);
+        let secret = form.fields.iter().find(|f| f.key == "api_key");
+        assert_eq!(
+            secret.map(|f| f.input.clone()),
+            Some(Input::Text(String::new()))
+        );
+        assert_eq!(secret.map(|f| f.has_secret), Some(true));
+        let rows = form.rows();
+        assert!(rows.iter().all(|row| !row.text.contains("sk-secreta")));
+        let url = form.fields.iter().find(|f| f.key == "base_url");
+        assert_eq!(
+            url.map(|f| f.input.clone()),
+            Some(Input::Text("https://api.example.com".into()))
+        );
+        let number = form.fields.iter().find(|f| f.key == "temperature");
+        assert_eq!(
+            number.map(|f| f.input.clone()),
+            Some(Input::Text("0.3".into()))
+        );
+    }
+
+    #[test]
+    fn collecting_reports_missing_required_fields_without_blocking() {
+        let mut form = form([]);
+        let (values, missing) = form.collect().expect("todo válido");
+        assert_eq!(missing, ["Label", "Label"]);
+        assert_eq!(values.text("base_url"), Some("https://api.example.com"));
+        assert_eq!(values.toggle("stream"), Some(true));
+        assert_eq!(values.text("variant"), Some("American"));
+    }
+
+    #[test]
+    fn a_blank_secret_is_not_sent_and_is_not_missing_if_one_is_saved() {
+        let mut form = form([("api_key".to_owned(), SettingValue::Text("guardada".into()))]);
+        set_text(&mut form, "model", "gpt");
+        let (values, missing) = form.collect().expect("todo válido");
+        assert!(missing.is_empty(), "{missing:?}");
+        // En blanco no viaja: `save_provider_values` conserva el guardado.
+        assert_eq!(values.text("api_key"), None);
+    }
+
+    #[test]
+    fn a_typed_secret_is_trimmed_and_sent() {
+        let mut form = form([]);
+        set_text(&mut form, "api_key", "  sk-nueva \n");
+        set_text(&mut form, "model", "gpt");
+        let (values, missing) = form.collect().expect("todo válido");
+        assert_eq!(values.text("api_key"), Some("sk-nueva"));
+        assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn invalid_values_block_saving_and_mark_their_field_without_echoing_them() {
+        let mut form = form([]);
+        set_text(&mut form, "base_url", "no es una url con sk-clave");
+        set_text(&mut form, "temperature", "5");
+        assert!(form.collect().is_none());
+        let errors: Vec<&str> = form.fields.iter().map(|f| f.error.as_str()).collect();
+        assert!(errors[0].contains("espacios"));
+        assert!(errors[4].contains("entre 0 y 2"));
+        assert!(errors.iter().all(|e| !e.contains("sk-clave")));
+    }
+
+    #[test]
+    fn numbers_accept_a_decimal_comma_and_respect_the_range() {
+        assert_eq!(parse_number("0,7", 0.0, 2.0), Some(0.7));
+        assert_eq!(parse_number(" 2 ", 0.0, 2.0), Some(2.0));
+        assert_eq!(parse_number("2.1", 0.0, 2.0), None);
+        assert_eq!(parse_number("-1", 0.0, 2.0), None);
+        assert_eq!(parse_number("abc", 0.0, 2.0), None);
+        assert_eq!(parse_number("NaN", 0.0, 2.0), None);
+        assert_eq!(format_number(2.0), "2");
+        assert_eq!(format_number(0.3), "0.3");
+    }
+
+    #[test]
+    fn select_and_toggle_values_are_collected() {
+        let mut form = form([]);
+        set_text(&mut form, "api_key", "k");
+        set_text(&mut form, "model", "m");
+        for field in &mut form.fields {
+            match field.key {
+                "variant" => field.input = Input::Select(1),
+                "stream" => field.input = Input::Toggle(false),
+                _ => {}
+            }
+        }
+        let (values, _) = form.collect().expect("todo válido");
+        assert_eq!(values.text("variant"), Some("British"));
+        assert_eq!(values.toggle("stream"), Some(false));
+    }
+
+    // --- datos ---
+
+    #[test]
+    fn every_language_is_listed_once_with_a_name() {
+        let mut sorted = LANGS_BY_NAME.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), Lang::ALL.len());
+        for lang in Lang::ALL {
+            assert!(LANGS_BY_NAME.contains(&lang));
+            assert!(!lang_name(lang).is_empty());
+            assert_eq!(lang_at(lang_index(lang)), lang);
+        }
+    }
+
+    #[test]
+    fn every_schema_label_has_a_spanish_translation() {
+        let translators = registry::translate_descriptors();
+        let voices = registry::tts_descriptors();
+        let schemas = translators
+            .iter()
+            .map(|d| (d.id, (d.settings_schema)()))
+            .chain(voices.iter().map(|d| (d.id, (d.settings_schema)())));
+        for (id, schema) in schemas {
+            for field in schema.fields {
+                assert_ne!(
+                    label_es(field.label),
+                    field.label,
+                    "falta traducir «{}» de {id}",
+                    field.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn theme_list_covers_every_mode() {
+        for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+            assert!(THEMES.iter().any(|(_, candidate)| *candidate == mode));
+        }
+    }
+}

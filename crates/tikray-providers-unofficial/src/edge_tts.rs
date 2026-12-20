@@ -12,9 +12,9 @@
 //! desfasado: se corrige con el encabezado `Date` de la respuesta y se reintenta una vez.
 //! El texto se divide en bloques de 4096 bytes, uno por conexión, igual que edge-tts.
 //!
-//! Limitación conocida: el WebSocket se abre con `tokio-tungstenite` y no usa el proxy del
-//! sistema (las otras peticiones HTTP sí pueden usarlo). Detrás de un proxy obligatorio la
-//! conexión falla. Queda pendiente para H6, cuando exista la configuración de proxy global.
+//! Limitación conocida: el WebSocket se abre con `tokio-tungstenite` y no usa ni el proxy global
+//! de la app ni el del sistema (las peticiones HTTP de los otros proveedores sí). Detrás de un
+//! proxy obligatorio la conexión falla.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
