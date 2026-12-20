@@ -9,18 +9,16 @@ use std::time::{Duration, Instant};
 use super::langs::{LANGS_BY_NAME, lang_name};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{
-    Color, ComponentHandle, Model, ModelRc, PhysicalPosition, SharedString, Timer, TimerMode,
-    VecModel,
+    Color, ComponentHandle, LogicalSize, Model, ModelRc, PhysicalPosition, SharedString, Timer,
+    TimerMode, VecModel,
 };
 use tikray_core::{Lang, Orchestrator, ProviderError, TranslateEvent, TranslateRequest, Update};
-use tikray_platform_windows::{clipboard, popup};
+use tikray_platform_windows::clipboard;
+use tikray_platform_windows::popup::{self, Rect};
 
 use crate::app::{self, BrokenProvider};
 use crate::ui::{CardData, CardState, Theme};
 use crate::{MainWindow, Notice, registry, views};
-
-/// Tamaño de la ventana en píxeles lógicos; debe coincidir con `main-window.slint`.
-const LOGICAL_SIZE: (f32, f32) = (460.0, 610.0);
 
 /// Primera entrada de la lista de origen: deja que la app detecte el idioma.
 const AUTO_LABEL: &str = "Detectar idioma";
@@ -189,20 +187,14 @@ impl MainWindowView {
     /// Muestra la ventana centrada en el monitor del cursor. Con `take_focus == false`, la app de origen conserva el
     /// foco y su selección.
     pub fn show_centered(self: &Rc<Self>, take_focus: bool) {
-        if let Some(monitor) = popup::cursor_monitor() {
-            let size = (
-                (LOGICAL_SIZE.0 * monitor.scale) as i32,
-                (LOGICAL_SIZE.1 * monitor.scale) as i32,
-            );
-            let (x, y) = popup::centered_origin(size, monitor.work_area);
-            self.ui.window().set_position(PhysicalPosition::new(x, y));
-        }
         self.takes_focus.set(take_focus);
         if take_focus {
             // Abrir la ventana para escribir no viene de una selección: no hay nada que avisar.
             self.ui.set_notice(Notice::None);
         }
+        // Primero las tarjetas y los avisos: el alto de la ventana sale de ellos.
         self.refresh_from_config();
+        self.place_centered();
 
         if let Some(hwnd) = self.hwnd.get() {
             popup::set_no_activate(hwnd, !take_focus);
@@ -281,6 +273,28 @@ impl MainWindowView {
         self.refresh_languages();
     }
 
+    /// Ajusta el alto de la ventana a las tarjetas y la centra en el área de trabajo del monitor del
+    /// cursor. El alto lo calcula `main-window.slint`; aquí solo se le da el límite del monitor.
+    fn place_centered(&self) {
+        let Some(monitor) = popup::cursor_monitor() else {
+            return;
+        };
+        self.ui
+            .set_max_window_height(max_logical_height(monitor.work_area, monitor.scale));
+        let (width, height) = (self.ui.get_window_width(), self.ui.get_window_height());
+        let size = (
+            (width * monitor.scale).round() as i32,
+            (height * monitor.scale).round() as i32,
+        );
+        let (x, y) = popup::centered_origin(size, monitor.work_area);
+        self.ui.window().set_position(PhysicalPosition::new(x, y));
+        // Slint aplica el nuevo alto en la siguiente vuelta del event loop; si la ventana ya existe,
+        // se pide ahora para que no se vea un instante con el alto anterior.
+        if self.hwnd.get().is_some() {
+            self.ui.window().set_size(LogicalSize::new(width, height));
+        }
+    }
+
     /// Avisa que algún atajo no se pudo registrar; vacío lo quita.
     pub fn set_shortcut_warning(&self, text: &str) {
         self.ui.set_shortcut_warning(text.into());
@@ -331,8 +345,8 @@ impl MainWindowView {
             .set_target_index(i32::try_from(lang_index(target)).unwrap_or(0));
     }
 
-    /// Ajusta las tarjetas a los servicios activos tras un cambio de configuración: si cambió la
-    /// lista se descartan los resultados; si no, solo se refrescan los servicios con error.
+    /// Ajusta las tarjetas a los servicios activos tras un cambio de configuración: si todavía no se
+    /// tradujo nada o cambió la lista, se rehacen vacías; si no, solo se refrescan los servicios con error.
     fn sync_cards(&self) {
         let expected: Vec<&'static str> = app::core()
             .orchestrator()
@@ -342,7 +356,9 @@ impl MainWindowView {
             .collect();
         let same = {
             let state = self.state.borrow();
-            state.runs.len() == expected.len()
+            // Sin traducción no hay resultados que conservar: las tarjetas vacías se rehacen.
+            state.request.is_some()
+                && state.runs.len() == expected.len()
                 && state
                     .runs
                     .iter()
@@ -363,14 +379,15 @@ impl MainWindowView {
         }
         // La lista de servicios con error pudo achicarse: el acordeón vuelve a la primera tarjeta
         // en vez de reabrir más tarde un índice viejo.
-        let rows = i32::try_from(self.cards.row_count()).unwrap_or(i32::MAX);
-        if self.ui.get_expanded_card() >= rows {
-            self.ui.set_expanded_card(0);
-        }
+        self.ui.set_expanded_card(clamp_expanded(
+            self.ui.get_expanded_card(),
+            self.cards.row_count(),
+        ));
         self.ui.set_menu(0);
     }
 
-    /// Quita los resultados y deja solo las tarjetas de los servicios que no se pudieron crear.
+    /// Quita los resultados y deja una tarjeta vacía por servicio: los activos y los que no se
+    /// pudieron crear.
     fn reset_cards(&self) {
         {
             let mut state = self.state.borrow_mut();
@@ -380,13 +397,24 @@ impl MainWindowView {
         }
         self.ui.set_expanded_card(0);
         self.ui.set_menu(0);
-        let broken = app::core().broken_providers();
-        self.cards
-            .set_vec(broken.iter().map(broken_card).collect::<Vec<_>>());
+        let core = app::core();
+        let mut rows: Vec<CardData> = core
+            .orchestrator()
+            .providers()
+            .iter()
+            .map(|provider| service_card(provider.id(), provider.display_name(), CardState::Idle))
+            .collect();
+        rows.extend(core.broken_providers().iter().map(broken_card));
+        self.cards.set_vec(rows);
     }
 
+    /// Con la ventana visible, los servicios activos pudieron cambiar el número de tarjetas: la
+    /// ventana cambia de alto y se vuelve a centrar.
     fn on_config_changed(&self) {
         self.refresh_from_config();
+        if self.is_visible() {
+            self.place_centered();
+        }
     }
 
     // --- Idiomas -------------------------------------------------------------------------
@@ -502,7 +530,9 @@ impl MainWindowView {
         let mut rows: Vec<CardData> = orchestrator
             .providers()
             .iter()
-            .map(|provider| streaming_card(provider.id(), provider.display_name()))
+            .map(|provider| {
+                service_card(provider.id(), provider.display_name(), CardState::Streaming)
+            })
             .collect();
         rows.extend(broken.iter().map(broken_card));
 
@@ -1060,7 +1090,8 @@ pub fn config_changed() {
 
 // --- Datos de las tarjetas ------------------------------------------------------------------
 
-fn streaming_card(id: &'static str, fallback_name: &str) -> CardData {
+/// Tarjeta de un servicio activo, sin texto todavía.
+fn service_card(id: &'static str, fallback_name: &str, state: CardState) -> CardData {
     let name =
         registry::find_translate(id).map_or(fallback_name, |descriptor| descriptor.display_name);
     let (badge, color) = badge_for(id, name);
@@ -1069,8 +1100,23 @@ fn streaming_card(id: &'static str, fallback_name: &str) -> CardData {
         name: name.into(),
         badge: badge.into(),
         badge_color: color,
-        state: CardState::Streaming,
+        state,
         ..CardData::default()
+    }
+}
+
+/// Alto máximo de la ventana en píxeles lógicos: el área de trabajo del monitor (sin la barra de
+/// tareas), que está en píxeles físicos.
+fn max_logical_height(work_area: Rect, scale: f32) -> f32 {
+    work_area.height() as f32 / scale.max(f32::EPSILON)
+}
+
+/// Tarjeta abierta del acordeón tras cambiar el número de tarjetas: si el índice ya no existe,
+/// vuelve a la primera.
+fn clamp_expanded(index: i32, rows: usize) -> i32 {
+    match usize::try_from(index) {
+        Ok(i) if i < rows => index,
+        _ => 0,
     }
 }
 
@@ -1216,6 +1262,27 @@ mod tests {
         assert!(preview.chars().count() <= PREVIEW_CHARS);
         assert!(preview.starts_with("palabra palabra"));
         assert!(!preview.ends_with(' '));
+    }
+
+    #[test]
+    fn expanded_card_falls_back_to_the_first() {
+        assert_eq!(clamp_expanded(2, 3), 2);
+        assert_eq!(clamp_expanded(3, 3), 0);
+        assert_eq!(clamp_expanded(1, 0), 0);
+        assert_eq!(clamp_expanded(-1, 3), 0);
+    }
+
+    #[test]
+    fn max_height_is_the_work_area_in_logical_pixels() {
+        let work = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        assert_eq!(max_logical_height(work, 1.0), 1040.0);
+        assert_eq!(max_logical_height(work, 1.25), 832.0);
+        assert_eq!(max_logical_height(work, 2.0), 520.0);
     }
 
     #[test]
