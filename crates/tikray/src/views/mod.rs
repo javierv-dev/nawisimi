@@ -1,5 +1,8 @@
+pub mod about;
 pub mod capture_overlay;
+pub mod history;
 pub mod main_window;
+pub mod settings;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 

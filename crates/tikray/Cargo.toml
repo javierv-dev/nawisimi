@@ -7,10 +7,19 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["unofficial"]
+# Servicios gratuitos sin API oficial (Google web, Microsoft Edge, voz de Edge). Sin esta feature,
+# `cargo build --no-default-features` compila solo con los proveedores oficiales y los de Windows.
+unofficial = ["dep:tikray-providers-unofficial"]
+
 [dependencies]
 tikray-core.workspace = true
 tikray-providers.workspace = true
+tikray-providers-unofficial = { workspace = true, optional = true }
 tikray-platform-windows.workspace = true
+tikray-storage.workspace = true
+anyhow.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 # raw-window-handle-06: para obtener el HWND. unstable-winit-030: para crear la ventana sin activarla.
 slint = { workspace = true, features = ["raw-window-handle-06", "unstable-winit-030"] }

@@ -14,7 +14,7 @@ pub mod secrets;
 
 mod paths;
 
-pub use config::{AppConfig, ConfigValue, ConfigWarning, LoadedConfig, Shortcuts};
+pub use config::{AppConfig, ConfigValue, ConfigWarning, LoadedConfig, Shortcuts, ThemeMode};
 pub use error::StorageError;
 pub use history::{
     History, HistoryEntry, HistoryOutcome, HistoryResult, MAX_HISTORY_ENTRIES, NewHistoryEntry,

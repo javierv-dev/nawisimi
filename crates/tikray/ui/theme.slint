@@ -1,0 +1,110 @@
+// Colores y piezas comunes a todas las ventanas. Valores de la maqueta aprobada (H6); los grises
+// del texto secundario superan 4,5:1 de contraste en ambos modos.
+
+export global Theme {
+    // La pone Rust según la configuración (sistema, claro u oscuro).
+    in-out property <bool> dark;
+    out property <color> window: dark ? #1f1f1f : #f3f3f3;
+    out property <color> card: dark ? #2a2a2a : #ffffff;
+    out property <color> card-hover: dark ? #323232 : #f7f7f7;
+    out property <color> border: dark ? #3a3a3a : #e3e3e3;
+    out property <color> text: dark ? #f2f2f2 : #1b1b1b;
+    out property <color> muted: dark ? #b8b8b8 : #555555;
+    out property <color> subtle: dark ? #ffffff14 : #0000000d;
+    out property <color> accent: dark ? #4f8ef7 : #2563eb;
+    out property <color> accent-soft: dark ? #4f8ef733 : #2563eb1a;
+    out property <color> on-accent: dark ? #0b1220 : #ffffff;
+    out property <color> error: dark ? #ff8a80 : #c62828;
+    out property <color> error-soft: dark ? #ff8a801f : #c628280f;
+}
+
+// Íconos de la fuente Segoe Fluent Icons, que trae Windows 11. Los códigos están en
+// https://learn.microsoft.com/windows/apps/design/style/segoe-fluent-icons-font
+export global Icons {
+    out property <string> pin: "\u{E718}";
+    out property <string> history: "\u{E81C}";
+    out property <string> settings: "\u{E713}";
+    out property <string> close: "\u{E8BB}";
+    out property <string> swap: "\u{E8AB}";
+    out property <string> chevron-down: "\u{E70D}";
+    out property <string> speaker: "\u{E767}";
+    out property <string> copy: "\u{E8C8}";
+    out property <string> delete: "\u{E74D}";
+    out property <string> more: "\u{E712}";
+    out property <string> retry: "\u{E72C}";
+    out property <string> translate: "\u{E8C1}";
+    out property <string> stop: "\u{E71A}";
+    out property <string> up: "\u{E70E}";
+    out property <string> down: "\u{E70D}";
+    out property <string> check: "\u{E73E}";
+}
+
+export component Glyph inherits Text {
+    font-family: "Segoe Fluent Icons";
+    font-size: 14px;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+    accessible-role: none;
+}
+
+// Botón de ícono. `tooltip` es el nombre accesible (lectores de pantalla y UI Automation).
+export component IconButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> tooltip;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <length> size: 30px;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: 6px;
+    background: active ? Theme.accent-soft : touch.has-hover && enabled ? Theme.subtle : transparent;
+    opacity: enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: tooltip;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    Glyph {
+        text: root.glyph;
+        color: root.active ? Theme.accent : Theme.muted;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Botón principal con fondo de acento, ícono opcional y texto.
+export component PrimaryButton inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30px;
+    min-width: 96px;
+    border-radius: 7px;
+    background: touch.has-hover && enabled ? Theme.accent.darker(10%) : Theme.accent;
+    opacity: enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        spacing: 8px;
+        if root.glyph != "": Glyph { text: root.glyph; font-size: 13px; color: Theme.on-accent; }
+        Text {
+            text: root.text;
+            color: Theme.on-accent;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

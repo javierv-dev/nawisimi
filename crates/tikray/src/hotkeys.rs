@@ -115,6 +115,11 @@ fn with_views_later(action: impl FnOnce(&Views) + Send + 'static) {
     });
 }
 
+/// Vuelve a registrar los atajos con los de la configuración actual. La llama la ventana de
+/// configuración después de guardarlos. Esqueleto: lo implementa la tarea de H6 (ventana
+/// principal y atajos).
+pub fn reload() {}
+
 /// Abre la ventana principal con foco, desde cualquier hilo. La usa la instancia única cuando otra
 /// copia de la app intenta arrancar.
 pub fn open_main_window() {

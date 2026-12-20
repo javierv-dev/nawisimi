@@ -55,6 +55,9 @@ pub struct AppConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
     pub shortcuts: Shortcuts,
+    /// Id del proveedor de voz para "Leer" (`edge-tts`, `windows-speech`).
+    pub tts_provider: String,
+    pub theme: ThemeMode,
     /// Valores no secretos por proveedor: `[provider_settings.openai-compat]`. Los campos
     /// `Secret` del esquema nunca llegan aquí (ver `secrets::save_settings`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -71,6 +74,8 @@ impl fmt::Debug for AppConfig {
             .field("enabled_providers", &self.enabled_providers)
             .field("proxy", &self.proxy.as_deref().map(redact_proxy))
             .field("shortcuts", &self.shortcuts)
+            .field("tts_provider", &self.tts_provider)
+            .field("theme", &self.theme)
             .field("provider_settings", &self.provider_settings)
             .finish()
     }
@@ -81,10 +86,13 @@ impl Default for AppConfig {
         Self {
             target_lang: Lang::Spanish,
             alternate_lang: Lang::English,
-            // La lista inicial la decide la app según los proveedores que incluya el binario.
-            enabled_providers: Vec::new(),
+            // Un solo servicio de entrada, que funciona sin API key; el usuario suma más desde la
+            // configuración para comparar traducciones.
+            enabled_providers: vec!["google-web".to_owned()],
             proxy: None,
             shortcuts: Shortcuts::default(),
+            tts_provider: "edge-tts".to_owned(),
+            theme: ThemeMode::System,
             provider_settings: BTreeMap::new(),
         }
     }
@@ -98,13 +106,23 @@ impl AppConfig {
     }
 }
 
+/// Tema de la interfaz.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    /// Sigue el modo claro u oscuro de Windows.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 /// Atajos globales, en texto (`"Alt+Shift+T"`). Aquí solo se guardan: la validez la comprueba
 /// `tikray-platform-windows` al registrarlos. Un texto vacío significa «sin atajo».
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Shortcuts {
+    /// Abre la ventana con foco para escribir. Lo escrito se traduce con Enter dentro de ella.
     pub open_window: String,
-    /// Traducir lo que el usuario escribe.
-    pub translate_input: String,
     pub translate_selection: String,
     /// Elegir una región de la pantalla y extraer su texto (OCR).
     pub ocr_capture: String,
@@ -115,9 +133,8 @@ pub struct Shortcuts {
 impl Default for Shortcuts {
     fn default() -> Self {
         Self {
-            open_window: "Alt+Shift+T".to_owned(),
-            translate_input: "Alt+Shift+A".to_owned(),
-            translate_selection: "Alt+Shift+D".to_owned(),
+            open_window: "Alt+T".to_owned(),
+            translate_selection: "Alt+Shift+T".to_owned(),
             ocr_capture: "Alt+Shift+O".to_owned(),
             translate_capture: "Alt+Shift+S".to_owned(),
         }
@@ -369,6 +386,8 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
         warnings,
     );
     let proxy: Option<String> = take(&mut table, "proxy", "proxy", warnings);
+    let tts_provider: Option<String> = take(&mut table, "tts_provider", "tts_provider", warnings);
+    let theme: Option<ThemeMode> = take(&mut table, "theme", "theme", warnings);
 
     let shortcuts = match table.remove("shortcuts") {
         Some(Value::Table(shortcuts)) => parse_shortcuts(shortcuts, warnings),
@@ -422,6 +441,10 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
         }),
         proxy,
         shortcuts,
+        tts_provider: tts_provider
+            .filter(|id| is_valid_provider_id(id))
+            .unwrap_or(defaults.tts_provider),
+        theme: theme.unwrap_or(defaults.theme),
         provider_settings,
     }
 }
@@ -435,7 +458,6 @@ fn parse_shortcuts(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> Short
     };
     let shortcuts = Shortcuts {
         open_window: read("open_window", defaults.open_window),
-        translate_input: read("translate_input", defaults.translate_input),
         translate_selection: read("translate_selection", defaults.translate_selection),
         ocr_capture: read("ocr_capture", defaults.ocr_capture),
         translate_capture: read("translate_capture", defaults.translate_capture),
@@ -523,11 +545,12 @@ mod tests {
             proxy: Some("http://127.0.0.1:7890".into()),
             shortcuts: Shortcuts {
                 open_window: "Ctrl+Alt+T".into(),
-                translate_input: "Ctrl+Alt+A".into(),
                 translate_selection: "Ctrl+Alt+D".into(),
                 ocr_capture: String::new(),
                 translate_capture: "Ctrl+Alt+S".into(),
             },
+            tts_provider: "windows-speech".into(),
+            theme: ThemeMode::Dark,
             provider_settings: BTreeMap::new(),
         };
         config.provider_settings.insert(
