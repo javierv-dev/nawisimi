@@ -9,5 +9,6 @@ Cada archivo registra una decisión importante: qué se decidió, por qué y qu�
 | [0003](0003-sin-plugins-en-el-mvp.md) | Sin sistema de plugins en el MVP | Aceptada |
 | [0004](0004-licencia-de-slint.md) | Slint bajo su licencia Royalty-free | Aceptada |
 | [0005](0005-resultado-del-prototipo.md) | Resultado del prototipo: Slint sirve y elecciones técnicas | Aceptada |
+| [0006](0006-deteccion-de-idioma.md) | Detección de idioma con whichlang | Aceptada |
 
 Formato de cada archivo: **Contexto** (el problema), **Decisión**, **Consecuencias** (qué se gana y qué se paga) y **Descartado** (alternativas y por qué no).

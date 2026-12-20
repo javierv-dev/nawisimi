@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
-use crate::{DeltaSink, TranslateEvent, TranslateProvider, TranslateRequest};
+use crate::{DeltaSink, ProviderError, TranslateEvent, TranslateProvider, TranslateRequest};
 
 /// Identifica una petición. La interfaz descarta los `Update` de peticiones viejas que lleguen
 /// tarde (un fragmento ya en camino cuando se canceló).
@@ -51,12 +51,17 @@ impl Orchestrator {
             *current = (current.0 + 1, CancellationToken::new());
             (current.0, current.1.clone())
         };
-        let request = Arc::new(request);
         let on_update: Arc<dyn Fn(Update) + Send + Sync> = Arc::new(on_update);
 
         for provider in &self.providers {
             let provider = provider.clone();
-            let request = request.clone();
+            // Cada servicio recibe solo los idiomas que admite. El de origen puede venir de la
+            // detección, que se equivoca: si no lo admite, se le pasa como desconocido.
+            let request = TranslateRequest {
+                source: request.source.filter(|lang| provider.supports(*lang)),
+                alternate: request.alternate.filter(|lang| provider.supports(*lang)),
+                ..request.clone()
+            };
             let token = token.clone();
             let emit = {
                 let on_update = on_update.clone();
@@ -74,6 +79,14 @@ impl Orchestrator {
                 }
             };
             self.runtime.spawn(async move {
+                // Un destino que el servicio no admite se informa en su tarjeta sin llamarlo.
+                let target = request.effective_target();
+                if !provider.supports(target) {
+                    emit(TranslateEvent::Failed(ProviderError::UnsupportedLang(
+                        target,
+                    )));
+                    return;
+                }
                 emit(TranslateEvent::Started);
                 let deltas = {
                     let emit = emit.clone();
@@ -114,7 +127,7 @@ mod tests {
     use tokio::time::{sleep, timeout};
 
     use super::*;
-    use crate::ProviderError;
+    use crate::Lang;
 
     /// Proveedor falso: envía `chunks` como fragmentos con `pause` entre cada uno, o falla.
     struct Fake {
@@ -122,6 +135,7 @@ mod tests {
         chunks: Vec<&'static str>,
         pause: Duration,
         fail: bool,
+        rejects: Option<Lang>,
     }
 
     #[async_trait::async_trait]
@@ -132,6 +146,10 @@ mod tests {
 
         fn display_name(&self) -> &str {
             self.id
+        }
+
+        fn supports(&self, lang: Lang) -> bool {
+            self.rejects != Some(lang)
         }
 
         async fn translate(
@@ -158,13 +176,15 @@ mod tests {
             chunks,
             pause: Duration::from_millis(pause_ms),
             fail: false,
+            rejects: None,
         })
     }
 
     fn request() -> TranslateRequest {
         TranslateRequest {
             text: "hola".into(),
-            target: "English".into(),
+            source: Some(Lang::Spanish),
+            target: Lang::English,
             alternate: None,
         }
     }
@@ -245,6 +265,7 @@ mod tests {
             chunks: vec![],
             pause: Duration::ZERO,
             fail: true,
+            rejects: None,
         });
         let orchestrator = orchestrator(vec![failing, fake("good", vec!["ok"], 5)]);
         let (_, mut receiver) = start(&orchestrator);
@@ -288,6 +309,46 @@ mod tests {
             !first_updates
                 .iter()
                 .any(|event| matches!(event, TranslateEvent::Done { .. }))
+        );
+    }
+
+    fn picky(rejects: Lang) -> Arc<Fake> {
+        Arc::new(Fake {
+            id: "picky",
+            chunks: vec!["ok"],
+            pause: Duration::ZERO,
+            fail: false,
+            rejects: Some(rejects),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unsupported_target_fails_without_calling_the_provider() {
+        let orchestrator = orchestrator(vec![picky(Lang::English)]);
+        let (_, mut receiver) = start(&orchestrator);
+        let events: Vec<_> = collect(&mut receiver, 1)
+            .await
+            .into_iter()
+            .map(|update| update.event)
+            .collect();
+        assert_eq!(
+            events,
+            [TranslateEvent::Failed(ProviderError::UnsupportedLang(
+                Lang::English
+            ))]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unsupported_source_is_passed_as_unknown() {
+        // La petición dice que el texto está en español; este servicio no lo admite, pero
+        // traducir al inglés sí: debe traducir igual.
+        let orchestrator = orchestrator(vec![picky(Lang::Spanish)]);
+        let (_, mut receiver) = start(&orchestrator);
+        let updates = collect(&mut receiver, 1).await;
+        assert_eq!(
+            updates.last().map(|update| update.event.clone()),
+            Some(TranslateEvent::Done { text: "ok".into() })
         );
     }
 }

@@ -36,7 +36,7 @@ tikray-providers  tikray-providers  tikray-platform  tikray-storage
 
 | Crate | Responsabilidad | Dependencias externas principales |
 | --- | --- | --- |
-| `tikray-core` | Tipos del dominio, contratos de proveedores, esquema de configuración y orquestador que consulta a los proveedores en paralelo | tokio (sync), tokio-util (cancelación), futures, serde, thiserror, async-trait |
+| `tikray-core` | Tipos del dominio, contratos de proveedores, esquema de configuración y orquestador que consulta a los proveedores en paralelo | tokio (sync), tokio-util (cancelación), serde, thiserror, async-trait, whichlang (detección de idioma) |
 | `tikray-providers` | Proveedores oficiales: DeepL y uno compatible con OpenAI (con streaming SSE) | reqwest (rustls, stream), serde_json |
 | `tikray-providers-unofficial` | Proveedores no oficiales: Google web, Microsoft Edge, Edge TTS | reqwest, tokio-tungstenite (WebSocket de Edge TTS) |
 | `tikray-platform-windows` | Atajos globales, texto seleccionado, captura de pantalla, portapapeles, instancia única, OCR y voz de Windows, reproducción de audio | windows (windows-rs) |
@@ -78,7 +78,8 @@ tikray/
     ├── tikray-core/
     │   └── src/
     │       ├── lib.rs
-    │       ├── lang.rs              # idiomas y detección local
+    │       ├── lang.rs              # idiomas
+    │       ├── detect.rs            # detección local del idioma
     │       ├── translate.rs         # TranslateProvider, TranslateRequest, TranslateEvent
     │       ├── ocr.rs               # OcrProvider, OcrResult con cajas de texto
     │       ├── tts.rs               # TtsProvider, AudioOutput
@@ -121,23 +122,26 @@ Tras el prototipo existen `tikray`, `tikray-core`, `tikray-providers` y `tikray-
 
 ## Contratos del núcleo
 
-`TranslateProvider` y `TranslateEvent` tienen la forma validada en el prototipo (decisión 0005); `settings_schema` y `supported_langs` llegan en H1. `OcrProvider` y `TtsProvider` siguen siendo boceto.
+Resumen de `crates/tikray-core` (H1); el código es la referencia.
 
 ```rust
 #[async_trait::async_trait]
 pub trait TranslateProvider: Send + Sync {
     fn id(&self) -> &'static str;
     fn display_name(&self) -> &str;
-    fn settings_schema(&self) -> SettingsSchema;
-    fn supported_langs(&self) -> LangSupport;
+    /// El orquestador no le pide destinos que no admite; un origen no admitido le llega como None.
+    fn supports(&self, lang: Lang) -> bool { true }
 
     /// Devuelve el texto completo. Con streaming, también envía cada fragmento por `deltas`.
     /// No recibe token de cancelación: el orquestador cancela descartando el future.
-    async fn translate(
-        &self,
-        request: &TranslateRequest,
-        deltas: &DeltaSink,
-    ) -> Result<String, ProviderError>;
+    async fn translate(&self, request: &TranslateRequest, deltas: &DeltaSink) -> Result<String, ProviderError>;
+}
+
+pub struct TranslateRequest {
+    pub text: String,
+    pub source: Option<Lang>,    // elegido o detectado; None deja que el servicio lo deduzca
+    pub target: Lang,
+    pub alternate: Option<Lang>, // destino si el texto ya está en `target`
 }
 
 /// Lo emite el orquestador, no el proveedor, y llega dentro de
@@ -152,19 +156,40 @@ pub enum TranslateEvent {
 #[async_trait::async_trait]
 pub trait OcrProvider: Send + Sync {
     fn id(&self) -> &'static str;
-    fn settings_schema(&self) -> SettingsSchema;
+    fn display_name(&self) -> &str;
     fn returns_boxes(&self) -> bool; // necesario para traducir imágenes en la versión 2.0
-    async fn recognize(&self, image: OcrImage, cancel: CancellationToken) -> Result<OcrResult, ProviderError>;
+    fn available_langs(&self) -> Vec<Lang>; // con el OCR de Windows, los paquetes instalados
+    async fn recognize(&self, image: &OcrImage, lang: Option<Lang>) -> Result<OcrResult, ProviderError>;
 }
 
 #[async_trait::async_trait]
 pub trait TtsProvider: Send + Sync {
     fn id(&self) -> &'static str;
-    fn settings_schema(&self) -> SettingsSchema;
+    fn display_name(&self) -> &str;
+    fn supports(&self, lang: Lang) -> bool { true }
     /// Devuelve audio; reproducirlo es trabajo de AudioOutput, no del proveedor.
-    async fn synthesize(&self, text: &str, lang: Lang, cancel: CancellationToken) -> Result<Audio, ProviderError>;
+    async fn synthesize(&self, text: &str, lang: Option<Lang>) -> Result<Audio, ProviderError>;
+}
+
+pub trait AudioOutput: Send + Sync {
+    fn play(&self, audio: &Audio) -> Result<(), ProviderError>; // corta lo que estuviera sonando
+    fn stop(&self);
+    fn is_playing(&self) -> bool;
+}
+
+/// Lo que la app sabe de un proveedor sin crearlo: arma el formulario con el esquema aunque el
+/// proveedor todavía no tenga sus datos, y lo crea con `build`. `P` es el trait (`dyn TranslateProvider`…).
+pub struct ProviderDescriptor<P: ?Sized> {
+    pub id: &'static str, // kebab-case y estable: clave en el config.toml y en las credenciales
+    pub display_name: &'static str,
+    pub settings_schema: fn() -> SettingsSchema,
+    pub build: fn(&SettingsValues) -> Result<Arc<P>, ProviderError>,
 }
 ```
+
+`ProviderError` distingue, además de los errores de red y de API, `UnsupportedLang(Lang)`, `NotInstalled { component, lang }` (falta un paquete de OCR o una voz de Windows; el mensaje dice dónde instalarlo) e `ImageTooLarge { max }`. Los `Debug` de `TranslateRequest`, `TranslateEvent`, `OcrLine` y `SettingValue` ocultan el texto.
+
+`Lang` es un enum con los 20 idiomas de la app; se guarda en el TOML como su etiqueta BCP-47 (`"es"`, `"zh-Hant"`). `detect::detect(text)` lo deduce sin conexión (decisión 0006).
 
 Se usa `async-trait` porque los proveedores se guardan como `Box<dyn TranslateProvider>`, y un `async fn` nativo en un trait no se puede usar a través de `dyn`.
 
@@ -179,7 +204,7 @@ pub struct SettingsSchema {
 
 pub struct SettingsField {
     pub key: &'static str,
-    pub label: String,
+    pub label: &'static str,   // en inglés; la interfaz la traduce
     pub kind: FieldKind,
     pub required: bool,
 }
@@ -193,6 +218,8 @@ pub enum FieldKind {
     Toggle { default: bool },
 }
 ```
+
+Los valores llegan al proveedor como `SettingsValues` (clave → `SettingValue`), ya juntados del `config.toml` y del Administrador de credenciales, con los valores por defecto del esquema aplicados. Su `Debug` oculta los textos, que pueden ser API keys.
 
 ## Flujo: traducir el texto seleccionado
 

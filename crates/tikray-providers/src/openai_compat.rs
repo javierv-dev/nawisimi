@@ -24,7 +24,11 @@ pub struct OpenAiCompatConfig {
 impl fmt::Debug for OpenAiCompatConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenAiCompatConfig")
-            .field("base_url", &self.base_url)
+            // Sin la consulta: algunas pasarelas llevan la key ahí (`?api-key=`).
+            .field(
+                "base_url",
+                &self.base_url.split('?').next().unwrap_or_default(),
+            )
             .field("model", &self.model)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redactada>"))
             .finish()
@@ -67,13 +71,19 @@ impl fmt::Debug for OpenAiCompat {
 
 /// Instrucciones del modelo. En inglés porque los modelos las siguen mejor que en otros idiomas.
 fn system_prompt(request: &TranslateRequest) -> String {
-    let target = &request.target;
+    let target = request.target.english_name();
     let mut prompt =
         format!("You are a translation engine. Translate the user's text into {target}.");
-    if let Some(alternate) = &request.alternate {
+    if let Some(alternate) = request.alternate {
+        let alternate = alternate.english_name();
         prompt.push_str(&format!(
             " If the text is already in {target}, translate it into {alternate} instead."
         ));
+    }
+    // El idioma detectado solo orienta: el modelo puede corregir una detección dudosa.
+    if let Some(source) = request.source {
+        let source = source.english_name();
+        prompt.push_str(&format!(" The text is most likely in {source}."));
     }
     prompt.push_str(
         " Reply with the translation only, without quotes, notes or explanations, \
@@ -112,7 +122,7 @@ struct ApiError {
 #[async_trait::async_trait]
 impl TranslateProvider for OpenAiCompat {
     fn id(&self) -> &'static str {
-        "openai_compat"
+        "openai-compat"
     }
 
     fn display_name(&self) -> &str {
@@ -217,12 +227,14 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use tikray_core::Lang;
 
     fn request() -> TranslateRequest {
         TranslateRequest {
             text: "hola".into(),
-            target: "Spanish".into(),
-            alternate: Some("English".into()),
+            source: None,
+            target: Lang::Spanish,
+            alternate: Some(Lang::English),
         }
     }
 

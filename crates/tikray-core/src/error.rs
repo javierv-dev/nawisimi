@@ -1,4 +1,8 @@
+use std::fmt;
+
 use thiserror::Error;
+
+use crate::Lang;
 
 /// Error de un proveedor. Distingue los casos para que la interfaz muestre un mensaje útil.
 /// Es `Clone` porque viaja dentro de `TranslateEvent::Failed`.
@@ -19,4 +23,66 @@ pub enum ProviderError {
     Api { status: u16, message: String },
     #[error("respuesta inválida: {0}")]
     InvalidResponse(String),
+    /// El servicio no trabaja con ese idioma.
+    #[error("el servicio no admite el idioma «{0}»")]
+    UnsupportedLang(Lang),
+    /// Falta un componente de Windows. La interfaz puede ofrecer abrir la configuración.
+    #[error("{}", not_installed_message(*.component, *.lang))]
+    NotInstalled {
+        component: Component,
+        lang: Option<Lang>,
+    },
+    #[error("la imagen supera {max} píxeles por lado")]
+    ImageTooLarge { max: u32 },
+    /// Otro error del sistema operativo.
+    #[error("error del sistema: {0}")]
+    System(String),
+}
+
+/// Componente de Windows que puede faltar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Component {
+    /// Paquete de idioma con OCR (Configuración > Hora e idioma > Idioma).
+    OcrLanguage,
+    /// Voz para leer en voz alta (Configuración > Hora e idioma > Voz).
+    Voice,
+}
+
+fn not_installed_message(component: Component, lang: Option<Lang>) -> String {
+    let for_lang = lang
+        .map(|lang| format!(" para «{lang}»"))
+        .unwrap_or_default();
+    match component {
+        Component::OcrLanguage => format!(
+            "falta el paquete de OCR de Windows{for_lang}; agrégalo en Configuración > Hora e \
+             idioma > Idioma"
+        ),
+        Component::Voice => format!(
+            "falta una voz de Windows{for_lang}; agrégala en Configuración > Hora e idioma > Voz"
+        ),
+    }
+}
+
+impl fmt::Display for Component {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::OcrLanguage => "OCR",
+            Self::Voice => "voz",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn not_installed_says_where_to_install() {
+        let error = ProviderError::NotInstalled {
+            component: Component::Voice,
+            lang: Some(Lang::English),
+        };
+        let message = error.to_string();
+        assert!(message.contains("«en»") && message.contains("Hora e idioma > Voz"));
+    }
 }

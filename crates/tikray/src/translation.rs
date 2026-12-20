@@ -5,7 +5,7 @@
 use std::env;
 use std::sync::Arc;
 
-use tikray_core::{Orchestrator, TranslateRequest};
+use tikray_core::{Lang, Orchestrator, TranslateRequest};
 use tikray_providers::openai_compat::{OpenAiCompat, OpenAiCompatConfig};
 use tokio::runtime::Handle;
 
@@ -44,12 +44,13 @@ pub fn orchestrator(runtime: Handle) -> Option<Arc<Orchestrator>> {
     }
 }
 
-/// Al español lo que viene en otro idioma y al inglés lo que ya está en español. Los idiomas serán
-/// configurables en la fase 2.
+/// Al español lo que viene en otro idioma y al inglés lo que ya está en español. Los idiomas
+/// serán configurables en H6.
 pub fn request(text: String) -> TranslateRequest {
     TranslateRequest {
+        source: tikray_core::detect::detect(&text),
         text,
-        target: "Spanish".into(),
-        alternate: Some("English".into()),
+        target: Lang::Spanish,
+        alternate: Some(Lang::English),
     }
 }
