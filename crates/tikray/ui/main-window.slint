@@ -9,6 +9,8 @@ export enum Notice {
     no-text-recognized,
     // Windows no tiene idiomas con OCR instalados.
     ocr-unavailable,
+    // La región supera el tamaño que admite el OCR.
+    image-too-large,
     // No hay proveedor de traducción configurado.
     no-provider,
     // El proveedor falló; el detalle va en `error-text`.
@@ -115,6 +117,7 @@ export component MainWindow inherits Window {
                             : root.notice == Notice.no-selection ? @tr("No selected text found. Type or paste it above.")
                             : root.notice == Notice.no-text-recognized ? @tr("No text recognized in the region.")
                             : root.notice == Notice.ocr-unavailable ? @tr("Windows has no OCR language installed. Add one in Settings > Time & language > Language.")
+                            : root.notice == Notice.image-too-large ? @tr("The region is too large for OCR. Select a smaller area.")
                             : root.notice == Notice.no-provider ? @tr("No translation service configured. Set TIKRAY_LLM_MODEL (and TIKRAY_LLM_BASE_URL and TIKRAY_LLM_API_KEY if needed).")
                             : root.notice == Notice.translate-failed ? @tr("Translation failed: {}", root.error-text)
                             : root.translating ? ""

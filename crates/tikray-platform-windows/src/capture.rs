@@ -6,8 +6,8 @@
 
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
-    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
-    SRCCOPY, SelectObject,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC,
+    ReleaseDC, SRCCOPY, SelectObject,
 };
 
 use crate::popup::Rect;
@@ -27,8 +27,9 @@ impl Capture {
     pub fn crop(&self, x: i32, y: i32, width: i32, height: i32) -> Option<Capture> {
         let left = x.clamp(0, self.width as i32) as usize;
         let top = y.clamp(0, self.height as i32) as usize;
-        let right = (x + width).clamp(0, self.width as i32) as usize;
-        let bottom = (y + height).clamp(0, self.height as i32) as usize;
+        // `saturating_add`: una región con valores extremos no debe desbordar el i32.
+        let right = x.saturating_add(width).clamp(0, self.width as i32) as usize;
+        let bottom = y.saturating_add(height).clamp(0, self.height as i32) as usize;
         if right <= left || bottom <= top {
             return None;
         }
@@ -59,6 +60,74 @@ impl Capture {
     }
 }
 
+/// DC de la pantalla entera; se libera al salir del alcance.
+struct ScreenDc(HDC);
+
+impl ScreenDc {
+    fn get() -> Result<Self, windows::core::Error> {
+        // SAFETY: GetDC(None) no recibe punteros; devuelve un DC nulo si falla.
+        let dc = unsafe { GetDC(None) };
+        if dc.is_invalid() {
+            return Err(windows::core::Error::from_thread());
+        }
+        Ok(Self(dc))
+    }
+}
+
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        // SAFETY: el DC viene de GetDC(None) y se libera una sola vez.
+        unsafe { ReleaseDC(None, self.0) };
+    }
+}
+
+/// DC en memoria; se borra al salir del alcance.
+struct MemoryDc(HDC);
+
+impl MemoryDc {
+    fn compatible_with(screen: &ScreenDc) -> Result<Self, windows::core::Error> {
+        // SAFETY: `screen.0` es un DC válido mientras viva `screen`.
+        let dc = unsafe { CreateCompatibleDC(Some(screen.0)) };
+        if dc.is_invalid() {
+            return Err(windows::core::Error::from_thread());
+        }
+        Ok(Self(dc))
+    }
+}
+
+impl Drop for MemoryDc {
+    fn drop(&mut self) {
+        // SAFETY: el DC viene de CreateCompatibleDC y se borra una sola vez.
+        let _ = unsafe { DeleteDC(self.0) };
+    }
+}
+
+/// Bitmap de GDI; se borra al salir del alcance (no debe estar seleccionado en ningún DC).
+struct Bitmap(HBITMAP);
+
+impl Bitmap {
+    fn compatible_with(
+        screen: &ScreenDc,
+        width: i32,
+        height: i32,
+    ) -> Result<Self, windows::core::Error> {
+        // SAFETY: `screen.0` es un DC válido mientras viva `screen`. Falla (bitmap nulo) si la
+        // región es demasiado grande para la memoria de GDI.
+        let bitmap = unsafe { CreateCompatibleBitmap(screen.0, width, height) };
+        if bitmap.is_invalid() {
+            return Err(windows::core::Error::from_thread());
+        }
+        Ok(Self(bitmap))
+    }
+}
+
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        // SAFETY: el bitmap viene de CreateCompatibleBitmap y se borra una sola vez.
+        let _ = unsafe { DeleteObject(self.0.into()) };
+    }
+}
+
 /// Captura un rectángulo de la pantalla, en píxeles físicos del escritorio virtual.
 pub fn capture_rect(rect: Rect) -> Result<Capture, windows::core::Error> {
     let (width, height) = (rect.width(), rect.height());
@@ -68,26 +137,33 @@ pub fn capture_rect(rect: Rect) -> Result<Capture, windows::core::Error> {
         ));
     }
     let mut bgra = vec![0u8; width as usize * height as usize * 4];
-    // SAFETY: los objetos GDI se crean y se liberan aquí; `bgra` tiene el tamaño que pide GetDIBits.
+    let screen = ScreenDc::get()?;
+    let memory = MemoryDc::compatible_with(&screen)?;
+    let bitmap = Bitmap::compatible_with(&screen, width, height)?;
+
+    // SAFETY: los tres objetos GDI son válidos mientras vivan sus guardas, que se liberan al salir
+    // (también si alguna llamada falla).
     unsafe {
-        let screen = GetDC(None);
-        let memory = CreateCompatibleDC(Some(screen));
-        let bitmap = CreateCompatibleBitmap(screen, width, height);
-        let previous = SelectObject(memory, bitmap.into());
+        let previous = SelectObject(memory.0, bitmap.0.into());
+        if previous.is_invalid() {
+            return Err(windows::core::Error::from_thread());
+        }
         // CAPTUREBLT incluye las ventanas en capas (menús, tooltips, ventanas transparentes).
         let copied = BitBlt(
-            memory,
+            memory.0,
             0,
             0,
             width,
             height,
-            Some(screen),
+            Some(screen.0),
             rect.left,
             rect.top,
             SRCCOPY | CAPTUREBLT,
         );
-        // GetDIBits exige que el bitmap no esté seleccionado en un DC.
-        SelectObject(memory, previous);
+        // GetDIBits exige que el bitmap no esté seleccionado en un DC; además hay que devolver el
+        // objeto anterior antes de borrar el DC.
+        SelectObject(memory.0, previous);
+        copied?;
 
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -101,21 +177,16 @@ pub fn capture_rect(rect: Rect) -> Result<Capture, windows::core::Error> {
             },
             ..Default::default()
         };
+        // `bgra` tiene exactamente `width * height * 4` bytes, lo que GetDIBits escribe.
         let lines = GetDIBits(
-            memory,
-            bitmap,
+            memory.0,
+            bitmap.0,
             0,
             height as u32,
             Some(bgra.as_mut_ptr().cast()),
             &mut info,
             DIB_RGB_COLORS,
         );
-
-        let _ = DeleteObject(bitmap.into());
-        let _ = DeleteDC(memory);
-        ReleaseDC(None, screen);
-
-        copied?;
         if lines != height {
             return Err(windows::core::Error::from_thread());
         }
@@ -155,10 +226,34 @@ mod tests {
     }
 
     #[test]
+    fn extreme_regions_do_not_overflow() {
+        let crop = sample()
+            .crop(1, 0, i32::MAX, i32::MAX)
+            .map(|c| (c.width, c.height));
+        assert_eq!(crop, Some((2, 2)));
+        assert!(sample().crop(i32::MIN, i32::MIN, 1, 1).is_none());
+    }
+
+    #[test]
     fn clamps_to_edges_and_rejects_empty() {
         let crop = sample().crop(-5, 1, 100, 100).map(|c| (c.width, c.height));
         assert_eq!(crop, Some((3, 1)));
         assert!(sample().crop(3, 0, 2, 2).is_none());
         assert!(sample().crop(0, 0, 0, 2).is_none());
+    }
+
+    /// Ignorada en la CI: necesita una sesión con escritorio. Captura 4x4 píxeles de la esquina.
+    #[test]
+    #[ignore]
+    fn captures_a_small_rect_of_the_screen() {
+        let rect = Rect {
+            left: 0,
+            top: 0,
+            right: 4,
+            bottom: 4,
+        };
+        let capture = capture_rect(rect).ok();
+        assert_eq!(capture.as_ref().map(|c| (c.width, c.height)), Some((4, 4)));
+        assert!(capture.is_some_and(|c| c.bgra.as_chunks::<4>().0.iter().all(|p| p[3] == 255)));
     }
 }

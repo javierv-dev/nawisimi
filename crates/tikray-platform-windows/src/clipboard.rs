@@ -2,6 +2,11 @@
 //!
 //! El respaldo de Ctrl+C para leer la selección pisa el portapapeles del usuario; con
 //! `Snapshot` se deja como estaba.
+//!
+//! Límites del respaldo: no se guardan los formatos privados de las apps (0x200–0x2FF), que solo
+//! su dueña sabe interpretar, ni los que pasen de `MAX_FORMAT_BYTES` cada uno o de
+//! `MAX_TOTAL_BYTES` en conjunto. Lo que pase el tope se pierde al restaurar: es preferible a
+//! copiar cientos de megabytes (una imagen enorme, por ejemplo) por cada lectura de selección.
 #![allow(unsafe_code)]
 
 use std::thread;
@@ -24,6 +29,17 @@ pub fn sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
+/// Tope de un formato. Los datos más grandes no se respaldan.
+const MAX_FORMAT_BYTES: usize = 32 * 1024 * 1024;
+/// Tope de todo el respaldo. Los formatos se toman en el orden del portapapeles (el de la app que
+/// copió, normalmente de más a menos fiel); el que haría pasar el tope se omite.
+const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+/// Si un formato de `size` bytes entra en el respaldo cuando ya hay `taken` bytes guardados.
+fn fits(size: usize, taken: usize) -> bool {
+    size <= MAX_FORMAT_BYTES && size <= MAX_TOTAL_BYTES.saturating_sub(taken)
+}
+
 /// Contenido completo del portapapeles en un momento dado.
 pub struct Snapshot {
     formats: Vec<(u32, Vec<u8>)>,
@@ -32,10 +48,12 @@ pub struct Snapshot {
 impl Snapshot {
     /// Copia cada formato basado en memoria global (texto, HTML, RTF, imágenes DIB, archivos...).
     /// Los formatos que son objetos GDI se omiten: Windows vuelve a generar CF_BITMAP a partir de
-    /// CF_DIB, y los demás (metarchivos, paletas) casi no se usan.
+    /// CF_DIB, y los demás (metarchivos, paletas) casi no se usan. Tampoco se copian los privados
+    /// (0x200–0x2FF) ni los que superan los topes de tamaño (ver el módulo).
     pub fn take() -> Result<Self, windows::core::Error> {
         let _open = OpenGuard::open(None)?;
         let mut formats = Vec::new();
+        let mut taken = 0usize;
         let mut format = 0;
         loop {
             // SAFETY: el portapapeles está abierto por `_open`.
@@ -43,13 +61,18 @@ impl Snapshot {
             if format == 0 {
                 break;
             }
-            if is_gdi_format(format) {
+            if is_gdi_format(format) || is_private_format(format) {
                 continue;
             }
-            // SAFETY: ídem; el handle pertenece al portapapeles y solo se lee.
-            if let Ok(handle) = unsafe { GetClipboardData(format) }
-                && let Some(bytes) = unsafe { read_global(HGLOBAL(handle.0)) }
+            // SAFETY: el portapapeles sigue abierto por `_open`.
+            let Ok(handle) = (unsafe { GetClipboardData(format) }) else {
+                continue;
+            };
+            // SAFETY: los formatos que no son GDI se guardan en memoria global; el handle
+            // pertenece al portapapeles y solo se lee mientras está abierto.
+            if let Some(bytes) = unsafe { read_global(HGLOBAL(handle.0), |size| fits(size, taken)) }
             {
+                taken += bytes.len();
                 formats.push((format, bytes));
             }
         }
@@ -62,20 +85,35 @@ impl Snapshot {
         let _open = OpenGuard::open(Some(owner))?;
         // SAFETY: el portapapeles está abierto por `_open` con un dueño.
         unsafe { EmptyClipboard()? };
-        for (format, bytes) in &self.formats {
-            // SAFETY: ídem.
-            unsafe { set_global(*format, bytes) };
+        // Si el portapapeles estaba vacío, así debe quedar: ni formatos ni marcador.
+        if self.formats.is_empty() {
+            return Ok(());
         }
-        // Evita que la restauración aparezca otra vez en el historial de Win+V.
+        // Un formato suelto que Windows rechaza no debe impedir restaurar los demás; solo es un
+        // fallo si no se pudo devolver nada.
+        let mut restored = 0;
+        let mut last_error = None;
+        for (format, bytes) in &self.formats {
+            // SAFETY: el portapapeles sigue abierto con dueño.
+            match unsafe { set_global(*format, bytes) } {
+                Ok(()) => restored += 1,
+                Err(error) => last_error = Some(error),
+            }
+        }
+        // Evita que la restauración aparezca otra vez en el historial de Win+V. Es una mejora
+        // cosmética: si falla, el contenido restaurado sigue bien.
         // SAFETY: ídem.
         unsafe {
             let exclude =
                 RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
             if exclude != 0 {
-                set_global(exclude, &[0; 4]);
+                let _ = set_global(exclude, &[0; 4]);
             }
         }
-        Ok(())
+        match last_error {
+            Some(error) if restored == 0 => Err(error),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -86,8 +124,8 @@ pub fn read_text() -> Result<Option<String>, windows::core::Error> {
     let Ok(handle) = (unsafe { GetClipboardData(u32::from(CF_UNICODETEXT.0)) }) else {
         return Ok(None);
     };
-    // SAFETY: CF_UNICODETEXT es memoria global con UTF-16 terminado en 0.
-    let Some(bytes) = (unsafe { read_global(HGLOBAL(handle.0)) }) else {
+    // SAFETY: CF_UNICODETEXT es memoria global; el portapapeles sigue abierto por `_open`.
+    let Some(bytes) = (unsafe { read_global(HGLOBAL(handle.0), |_| true) }) else {
         return Ok(None);
     };
     let units: Vec<u16> = bytes
@@ -136,10 +174,23 @@ fn is_gdi_format(format: u32) -> bool {
     )
 }
 
+/// Formatos privados de las apps (CF_PRIVATEFIRST..=CF_PRIVATELAST): su contenido puede apuntar a
+/// recursos de la app que los puso, así que copiarlos como bytes no tiene sentido.
+fn is_private_format(format: u32) -> bool {
+    matches!(format, 0x200..=0x2FF)
+}
+
+/// Copia la memoria global si `accept` aprueba su tamaño (se consulta antes de copiar).
+///
 /// SAFETY: `memory` debe ser un HGLOBAL válido durante la llamada.
-unsafe fn read_global(memory: HGLOBAL) -> Option<Vec<u8>> {
+unsafe fn read_global(memory: HGLOBAL, accept: impl FnOnce(usize) -> bool) -> Option<Vec<u8>> {
+    // SAFETY: GlobalLock da un puntero válido para `GlobalSize` bytes hasta el GlobalUnlock; la
+    // copia termina antes de desbloquear.
     unsafe {
         let size = GlobalSize(memory);
+        if !accept(size) {
+            return None;
+        }
         let pointer = GlobalLock(memory);
         if pointer.is_null() {
             return None;
@@ -151,21 +202,54 @@ unsafe fn read_global(memory: HGLOBAL) -> Option<Vec<u8>> {
 }
 
 /// SAFETY: el portapapeles debe estar abierto con un dueño.
-unsafe fn set_global(format: u32, bytes: &[u8]) {
+unsafe fn set_global(format: u32, bytes: &[u8]) -> Result<(), windows::core::Error> {
+    // SAFETY: `memory` se reserva y se bloquea aquí; la copia cabe porque se reservaron
+    // `bytes.len()` bytes como mínimo.
     unsafe {
-        let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) else {
-            return;
-        };
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1))?;
         let pointer = GlobalLock(memory);
         if pointer.is_null() {
+            let error = windows::core::Error::from_thread();
             let _ = GlobalFree(Some(memory));
-            return;
+            return Err(error);
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
+        // GlobalUnlock devuelve "falso" al dejar de estar bloqueada (no es un error).
         let _ = GlobalUnlock(memory);
         // Si Windows acepta los datos, pasan a ser suyos; si no, hay que liberarlos.
-        if SetClipboardData(format, Some(HANDLE(memory.0))).is_err() {
+        if let Err(error) = SetClipboardData(format, Some(HANDLE(memory.0))) {
             let _ = GlobalFree(Some(memory));
+            return Err(error);
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_and_gdi_formats_are_not_backed_up() {
+        assert!(is_private_format(0x200) && is_private_format(0x2FF));
+        assert!(!is_private_format(0x1FF) && !is_private_format(0x300));
+        // CF_UNICODETEXT, CF_HDROP y un formato registrado (0xC000+) sí se respaldan.
+        for format in [13, 15, 0xC123] {
+            assert!(!is_private_format(format) && !is_gdi_format(format));
+        }
+        // Los GDI privados (0x300..=0x3FF) siguen fuera.
+        assert!(is_gdi_format(0x300) && is_gdi_format(0x3FF));
+    }
+
+    #[test]
+    fn size_limits_apply_per_format_and_in_total() {
+        assert!(fits(0, 0));
+        assert!(fits(MAX_FORMAT_BYTES, 0));
+        assert!(!fits(MAX_FORMAT_BYTES + 1, 0));
+        // Dos formatos de 32 MB llenan el total: un tercero, aunque sea chico, ya no entra.
+        assert!(fits(MAX_FORMAT_BYTES, MAX_FORMAT_BYTES));
+        assert!(!fits(1, MAX_TOTAL_BYTES));
+        assert!(fits(1, MAX_TOTAL_BYTES - 1));
+        assert!(!fits(2, MAX_TOTAL_BYTES - 1));
     }
 }

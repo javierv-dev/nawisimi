@@ -7,6 +7,7 @@
 #![allow(unsafe_code)]
 
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
@@ -157,7 +158,8 @@ fn listen(
     ready: &mpsc::Sender<(u32, Vec<HotkeyError>)>,
 ) {
     let mut msg = MSG::default();
-    // SAFETY: llamadas Win32 sobre la cola de este mismo hilo; `msg` vive durante cada llamada.
+    // SAFETY: llamadas Win32 sobre la cola de este mismo hilo; `msg` vive durante cada llamada y
+    // los atajos se registran y se liberan en este hilo, el único que los usa.
     unsafe {
         // Crea la cola de mensajes antes de avisar: PostThreadMessageW falla si aún no existe.
         let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
@@ -175,14 +177,15 @@ fn listen(
                 }),
             }
         }
-        if ready.send((GetCurrentThreadId(), failures)).is_err() {
-            return;
-        }
+        // Si quien llamó ya no espera, no tiene sentido seguir: se liberan los atajos antes de salir
+        // (si no, quedarían registrados hasta que termine el hilo).
+        let keep_listening = ready.send((GetCurrentThreadId(), failures)).is_ok();
 
         // GetMessageW devuelve 0 con WM_QUIT y -1 si falla.
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        while keep_listening && GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if msg.message == WM_HOTKEY {
-                on_press(msg.wParam.0);
+                // Un pánico en `on_press` mataría este hilo y la app se quedaría sin atajos.
+                let _ = catch_unwind(AssertUnwindSafe(|| on_press(msg.wParam.0)));
             }
         }
 
@@ -221,5 +224,29 @@ mod tests {
         for text in ["T", "Alt", "Alt+T+G", "Alt+F25", "Alt+Enter", ""] {
             assert!(Hotkey::parse(text).is_err(), "{text:?} debería fallar");
         }
+    }
+
+    /// Ignorada en la CI: registrar atajos necesita una sesión con escritorio. No envía teclas; usa
+    /// una combinación que ninguna app suele tomar.
+    #[test]
+    #[ignore]
+    fn listener_registers_reports_conflicts_and_stops() {
+        let hotkey = Hotkey::parse("Ctrl+Alt+Shift+F24").ok();
+        assert!(hotkey.is_some());
+        let Some(hotkey) = hotkey else { return };
+        let entries = || vec![("Ctrl+Alt+Shift+F24".to_owned(), hotkey)];
+
+        let first = HotkeyListener::start(entries(), |_| {});
+        assert!(matches!(&first, Ok((_, failures)) if failures.is_empty()));
+        // El mismo atajo en otro hilo ya está ocupado: se informa y no es un error fatal.
+        let second = HotkeyListener::start(entries(), |_| {});
+        assert!(
+            matches!(&second, Ok((_, failures)) if matches!(failures.as_slice(), [HotkeyError::Unavailable { .. }]))
+        );
+        // Al soltar el primero (con su join), el atajo queda libre otra vez.
+        drop(first);
+        drop(second);
+        let third = HotkeyListener::start(entries(), |_| {});
+        assert!(matches!(&third, Ok((_, failures)) if failures.is_empty()));
     }
 }

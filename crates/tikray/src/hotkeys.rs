@@ -3,9 +3,11 @@ use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tikray_core::ocr::OcrImage;
+use tikray_core::{Component, ProviderError};
 use tikray_platform_windows::capture::Capture;
 use tikray_platform_windows::hotkeys::{Hotkey, HotkeyListener};
-use tikray_platform_windows::ocr::{self, OcrError};
+use tikray_platform_windows::ocr::WindowsOcr;
 use tikray_platform_windows::selection::{self, Method};
 
 use crate::Notice;
@@ -113,27 +115,39 @@ fn with_views_later(action: impl FnOnce(&Views) + Send + 'static) {
     });
 }
 
+/// Abre la ventana principal con foco, desde cualquier hilo. La usa la instancia única cuando otra
+/// copia de la app intenta arrancar.
+pub fn open_main_window() {
+    with_views_later(|views| views.main.show_at_cursor(true));
+}
+
 /// Pasa la región elegida por el OCR en un hilo aparte y abre la ventana con el texto. Como con la
-/// selección, la consola informa idioma, tiempo y largo, pero no el texto.
+/// selección, la consola informa idioma, tiempo y largo, pero no el texto. Por ahora se llama al
+/// OCR de forma síncrona en ese hilo; H6 lo pasa al runtime con `OcrProvider::recognize`.
 pub fn recognize_region(region: Capture) {
     thread::spawn(move || {
         let start = Instant::now();
-        let result = ocr::recognize(&region);
+        let (width, height) = (region.width, region.height);
+        let result = OcrImage::try_from(region)
+            .and_then(|image| WindowsOcr::new().recognize_blocking(&image, None));
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         let (text, notice) = match result {
             Ok(found) => {
-                let chars = found.text.chars().count();
-                eprintln!(
-                    "[ocr] {}, {}x{}, {ms:.1} ms, {chars} caracteres",
-                    found.language, region.width, region.height
-                );
-                let text = Some(found.text).filter(|text| !text.trim().is_empty());
+                let text = found.text();
+                let chars = text.chars().count();
+                let lang = found.lang.map_or("?", |lang| lang.code());
+                eprintln!("[ocr] {lang}, {width}x{height}, {ms:.1} ms, {chars} caracteres");
+                let text = Some(text).filter(|text| !text.trim().is_empty());
                 (text, Notice::NoTextRecognized)
             }
             Err(error) => {
                 eprintln!("[ocr] {error}");
                 let notice = match error {
-                    OcrError::NoLanguage => Notice::OcrUnavailable,
+                    ProviderError::NotInstalled {
+                        component: Component::OcrLanguage,
+                        ..
+                    } => Notice::OcrUnavailable,
+                    ProviderError::ImageTooLarge { .. } => Notice::ImageTooLarge,
                     _ => Notice::NoTextRecognized,
                 };
                 (None, notice)

@@ -7,10 +7,11 @@
 #![allow(unsafe_code)]
 
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
@@ -38,10 +39,21 @@ pub enum Method {
     Clipboard,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Selection {
     pub text: String,
     pub method: Method,
+}
+
+/// Muestra el largo y no el texto: lo que el usuario selecciona no debe acabar en un log por un
+/// `{:?}` descuidado.
+impl fmt::Debug for Selection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Selection")
+            .field("chars", &self.text.chars().count())
+            .field("method", &self.method)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,51 +118,99 @@ pub fn read_with_ui_automation() -> Result<Option<String>, SelectionError> {
     }
 }
 
+/// Plazo para que la app copie tras Ctrl+C. Las apps lentas (Electron, Office con documentos
+/// grandes) pueden tardar más de medio segundo; si no llegan, se informa "sin texto".
+const COPY_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// Solo una lectura con Ctrl+C a la vez. Con dos en paralelo (dos pulsaciones seguidas de
+/// Alt+Shift+T), la segunda tomaría como "original" la selección que acaba de copiar la primera y
+/// la dejaría en el portapapeles del usuario. La segunda espera en vez de descartarse: la
+/// primera termina en poco más de un segundo y así la pulsación igual da su resultado.
+static CLIPBOARD_READ: Mutex<()> = Mutex::new(());
+
 /// Selección copiada con Ctrl+C. El portapapeles queda como estaba. En una terminal no hace nada y
 /// devuelve `Ok(None)`: allí Ctrl+C interrumpe el programa que corre (por ejemplo, una compilación).
 pub fn read_with_clipboard() -> Result<Option<String>, SelectionError> {
+    // Un pánico de otra lectura no invalida nada: el candado solo ordena el acceso.
+    let _only_one = CLIPBOARD_READ
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if foreground_is_terminal() {
         return Ok(None);
     }
     wait_modifiers_released(Duration::from_millis(600));
 
+    // SetClipboardData exige que el portapapeles tenga dueño. Se crea antes de tocar nada: si
+    // falla, el portapapeles del usuario sigue intacto (después de Ctrl+C ya no habría vuelta).
+    let owner = OwnerWindow::create()?;
     let snapshot = clipboard::Snapshot::take()?;
     let before = clipboard::sequence_number();
     send_ctrl_c()?;
 
     // Si nada cambia, la app no tenía selección (o no copia con Ctrl+C).
-    let deadline = Instant::now() + Duration::from_millis(400);
-    while clipboard::sequence_number() == before {
-        if Instant::now() >= deadline {
-            return Ok(None);
-        }
+    let deadline = Instant::now() + COPY_TIMEOUT;
+    while clipboard::sequence_number() == before && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));
     }
-    let text = clipboard::read_text();
-
-    // SetClipboardData exige que el portapapeles tenga dueño: una ventana solo de mensajes.
-    // SAFETY: ventana creada y destruida en este hilo.
-    unsafe {
-        let owner = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("STATIC"),
-            None,
-            WINDOW_STYLE(0),
-            0,
-            0,
-            0,
-            0,
-            Some(HWND_MESSAGE),
-            None,
-            None,
-            None,
-        )?;
-        let restored = snapshot.restore(owner);
-        let _ = DestroyWindow(owner);
-        restored?;
+    // Se vuelve a mirar tras el plazo: si la app copió justo al final, el portapapeles ya no es el
+    // original y hay que restaurarlo igual.
+    if clipboard::sequence_number() == before {
+        return Ok(None);
     }
+    let text = clipboard::read_text();
+    let restored = snapshot.restore(owner.0);
+    finish_read(text, restored)
+}
 
+/// Une la lectura con el resultado de restaurar el portapapeles. Si restaurar falla, el texto ya
+/// leído se devuelve igual (la traducción no depende de eso) y el fallo se informa por consola sin
+/// el contenido.
+fn finish_read(
+    text: Result<Option<String>, windows::core::Error>,
+    restored: Result<(), windows::core::Error>,
+) -> Result<Option<String>, SelectionError> {
+    if let Err(error) = restored {
+        eprintln!(
+            "[selección] no se pudo restaurar el portapapeles: {}",
+            error.message()
+        );
+    }
     Ok(text?.and_then(non_empty))
+}
+
+/// Ventana invisible, solo de mensajes, que hace de dueña del portapapeles al restaurarlo. Se
+/// destruye al salir del alcance.
+struct OwnerWindow(HWND);
+
+impl OwnerWindow {
+    fn create() -> Result<Self, SelectionError> {
+        // SAFETY: la clase "STATIC" es del sistema; HWND_MESSAGE crea una ventana sin pantalla. Se
+        // destruye en `Drop`, que corre en este mismo hilo (la ventana pertenece a quien la creó).
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }?;
+        Ok(Self(window))
+    }
+}
+
+impl Drop for OwnerWindow {
+    fn drop(&mut self) {
+        // SAFETY: el HWND se creó en `create` y se destruye una sola vez.
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
 }
 
 /// Clases de ventana de terminales: Windows Terminal, la consola clásica, mintty (Git Bash) y ConEmu.
@@ -170,7 +230,9 @@ const TERMINAL_EXES: [&str; 5] = [
 ];
 
 fn foreground_is_terminal() -> bool {
-    // SAFETY: consultas de solo lectura sobre la ventana activa y su proceso.
+    // SAFETY: consultas de solo lectura sobre la ventana activa y su proceso. Los búferes son
+    // locales y las APIs escriben como máximo su longitud; sin ventana activa (HWND nulo) las
+    // llamadas fallan sin efectos, y el handle del proceso se cierra antes de salir.
     unsafe {
         let window = GetForegroundWindow();
         let mut class = [0u16; 128];
@@ -275,5 +337,51 @@ impl Drop for ComGuard {
     fn drop(&mut self) {
         // SAFETY: CoInitializeEx tuvo éxito en `init`.
         unsafe { CoUninitialize() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use windows::core::HRESULT;
+
+    use super::*;
+
+    fn failure() -> windows::core::Error {
+        windows::core::Error::from_hresult(HRESULT(-2_147_467_259)) // E_FAIL
+    }
+
+    #[test]
+    fn debug_shows_the_length_and_not_the_text() {
+        let selection = Selection {
+            text: "contraseña secreta".into(),
+            method: Method::Clipboard,
+        };
+        let shown = format!("{selection:?}");
+        assert!(!shown.contains("secreta"), "{shown}");
+        assert!(
+            shown.contains("chars: 18") && shown.contains("Clipboard"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn the_text_survives_a_failed_restore() {
+        let text = finish_read(Ok(Some("hola".into())), Err(failure())).unwrap();
+        assert_eq!(text.as_deref(), Some("hola"));
+        assert_eq!(
+            finish_read(Ok(Some("hola".into())), Ok(()))
+                .unwrap()
+                .as_deref(),
+            Some("hola")
+        );
+    }
+
+    #[test]
+    fn blank_text_and_read_errors_are_reported_as_before() {
+        assert_eq!(finish_read(Ok(Some(" \n".into())), Ok(())).unwrap(), None);
+        assert_eq!(finish_read(Ok(None), Err(failure())).unwrap(), None);
+        assert!(finish_read(Err(failure()), Ok(())).is_err());
     }
 }

@@ -113,7 +113,8 @@ fn hwnd(raw: isize) -> HWND {
 pub fn set_no_activate(raw: isize, enabled: bool) {
     let window = hwnd(raw);
     let bits = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
-    // SAFETY: `window` es un HWND vivo que entrega Slint; solo se leen y escriben sus estilos.
+    // SAFETY: no hay memoria en juego, solo un HWND: si ya no existe, Windows rechaza las llamadas
+    // sin efectos. Solo se leen y escriben los estilos de la ventana.
     unsafe {
         let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
         let style = if enabled { style | bits } else { style & !bits };
@@ -124,7 +125,8 @@ pub fn set_no_activate(raw: isize, enabled: bool) {
 /// Muestra la ventana encima de las demás. Con `activate == false` el foco se queda donde estaba.
 pub fn show(raw: isize, activate: bool) {
     let window = hwnd(raw);
-    // SAFETY: `window` es un HWND vivo; las llamadas no reciben punteros.
+    // SAFETY: las llamadas no reciben punteros; con un HWND que ya no existe, solo fallan. Su
+    // resultado se ignora a propósito: mostrar es de mejor esfuerzo y no hay nada que reintentar.
     unsafe {
         let _ = ShowWindow(window, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
         let _ = SetWindowPos(
@@ -143,14 +145,14 @@ pub fn show(raw: isize, activate: bool) {
 }
 
 pub fn hide(raw: isize) {
-    // SAFETY: `raw` es un HWND vivo; ocultar no libera la ventana.
+    // SAFETY: sin punteros; ocultar no libera la ventana y con un HWND inválido solo falla.
     unsafe {
         let _ = ShowWindow(hwnd(raw), SW_HIDE);
     }
 }
 
 pub fn is_visible(raw: isize) -> bool {
-    // SAFETY: solo consulta el estado de la ventana.
+    // SAFETY: solo consulta el estado de la ventana; un HWND inválido da `false`.
     unsafe { IsWindowVisible(hwnd(raw)) }.as_bool()
 }
 

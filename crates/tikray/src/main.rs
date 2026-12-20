@@ -9,6 +9,12 @@ mod views;
 
 use std::time::Duration;
 
+use tikray_platform_windows::single_instance::{Acquired, SingleInstance};
+
+/// Nombre del mutex de instancia única. No cambiarlo: dos versiones con nombres distintos no se
+/// detectarían entre sí.
+const INSTANCE_NAME: &str = "tikray";
+
 /// Componentes de `ui/*.slint`, generados por build.rs.
 mod ui {
     // El código generado por Slint usa unwrap y todo!; los lints del workspace son para el nuestro.
@@ -18,6 +24,17 @@ mod ui {
 use ui::{CaptureOverlay, MainWindow, Notice, TrayIcon};
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Antes que cualquier otra cosa: una segunda copia no debe ni abrir la ventana. Si la
+    // comprobación falla, es mejor arrancar (con riesgo de duplicado) que no abrir la app.
+    let mut single_instance = match SingleInstance::acquire(INSTANCE_NAME) {
+        Ok(Acquired::First(instance)) => Some(instance),
+        Ok(Acquired::AlreadyRunning) => return Ok(()),
+        Err(error) => {
+            eprintln!("{error}");
+            None
+        }
+    };
+
     use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
 
     // with_active(false): la primera vez que Slint muestra la ventana no la activa. Desde ahí, mostrar
@@ -50,6 +67,14 @@ fn main() -> Result<(), slint::PlatformError> {
         main: main_window.clone(),
         capture,
     });
+
+    // Una segunda copia pide por aquí que se muestre la ventana. Va después de registrar las vistas:
+    // el aviso se entrega en el hilo de la UI, donde ya existen.
+    if let Some(instance) = single_instance.as_mut()
+        && let Err(error) = instance.on_activate(hotkeys::open_main_window)
+    {
+        eprintln!("{error}");
+    }
 
     if let Some(delay) = probe_delay() {
         main_window.run_focus_probe(delay);

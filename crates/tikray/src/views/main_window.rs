@@ -237,7 +237,8 @@ fn probe_step(
 }
 
 fn report(mode: &str, previous: isize, view: &MainWindowView) {
-    let (hwnd, title) = popup::foreground_window();
+    // El título de la ventana activa no se imprime: puede revelar lo que el usuario está haciendo.
+    let (hwnd, _title) = popup::foreground_window();
     let owner = if Some(hwnd) == view.hwnd.get() {
         "tikray"
     } else if hwnd == previous {
@@ -245,7 +246,7 @@ fn report(mode: &str, previous: isize, view: &MainWindowView) {
     } else {
         "otra ventana"
     };
-    println!("[{mode}] ventana activa: {owner} ({title:?})");
+    println!("[{mode}] ventana activa: {owner}");
 }
 
 /// Muestra un evento del proveedor en la ventana.

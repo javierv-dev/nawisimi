@@ -8,7 +8,12 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
+tikray-core.workspace = true
+# `rt`: spawn_blocking para esperar las APIs async de WinRT fuera de los hilos de la UI y de tokio.
+tokio = { workspace = true, features = ["rt"] }
 windows = { workspace = true, features = [
+    "Foundation",
     "Foundation_Collections",
     "Globalization",
     "Graphics_Imaging",
@@ -20,6 +25,7 @@ windows = { workspace = true, features = [
     "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_System_Com",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
@@ -30,3 +36,6 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }

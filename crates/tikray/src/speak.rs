@@ -1,12 +1,14 @@
-//! Lectura en voz alta con la voz de Windows. En la fase 2 pasa a `TtsProvider` + `AudioOutput`.
+//! Lectura en voz alta con la voz de Windows. Por ahora llama a `WindowsSpeech` de forma síncrona en
+//! un hilo; H6 lo pasa al runtime con `TtsProvider::synthesize`.
 
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tikray_platform_windows::audio::Player;
-use tikray_platform_windows::speech;
+use tikray_core::tts::AudioOutput;
+use tikray_platform_windows::audio::MediaPlayerOutput;
+use tikray_platform_windows::speech::WindowsSpeech;
 
-static PLAYER: Player = Player::new();
+static PLAYER: MediaPlayerOutput = MediaPlayerOutput::new();
 
 /// Sintetiza y reproduce `text` en un hilo aparte; corta lo que estuviera sonando. Si falla, pasa
 /// el mensaje a `on_error`. La consola informa tiempos y largos, nunca el texto.
@@ -14,7 +16,7 @@ pub fn speak(text: String, on_error: impl FnOnce(String) + Send + 'static) {
     PLAYER.stop();
     thread::spawn(move || {
         let start = Instant::now();
-        let speech = match speech::synthesize(&text, None) {
+        let speech = match WindowsSpeech::new().synthesize_blocking(&text, None) {
             Ok(speech) => speech,
             Err(error) => {
                 eprintln!("[voz] {error}");
