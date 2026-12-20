@@ -32,9 +32,12 @@ export component MainWindow inherits Window {
     in property <string> result-text;
     in property <bool> translating;
     in property <string> error-text;
+    // Mensaje breve junto a los botones, por ejemplo si falta una voz.
+    in property <string> status-text;
     in property <Notice> notice;
     callback close-clicked();
     callback translate-clicked();
+    callback speak-clicked();
 
     // Al mostrarse con foco, se escribe directo en la entrada.
     forward-focus: input;
@@ -81,10 +84,16 @@ export component MainWindow inherits Window {
                 HorizontalBox {
                     padding: 0;
                     Text {
-                        text: root.translating ? @tr("Translating…") : "";
+                        text: root.translating ? @tr("Translating…") : root.status-text;
                         color: Palette.foreground.transparentize(40%);
                         vertical-alignment: center;
                         horizontal-stretch: 1;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                    Button {
+                        text: @tr("Read aloud");
+                        clicked => { root.speak-clicked(); }
                     }
                     Button {
                         text: @tr("Translate");

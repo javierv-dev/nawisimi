@@ -45,6 +45,9 @@ impl MainWindowView {
                 view.translate(view.ui.get_source_text().to_string());
             });
         });
+        let weak = Rc::downgrade(&view);
+        view.ui
+            .on_speak_clicked(move || with_view(&weak, |view| view.speak()));
 
         // Con foco, la ventana se comporta como un menú: se oculta al hacer clic en otra app.
         let weak = Rc::downgrade(&view);
@@ -159,6 +162,24 @@ impl MainWindowView {
         // Los eventos se muestran en el hilo de la UI, que es este: ninguno se procesa antes de
         // guardar el id.
         self.current_request.store(id, Ordering::Relaxed);
+    }
+
+    /// Lee en voz alta la traducción o, si todavía no hay, el texto de entrada.
+    fn speak(&self) {
+        let result = self.ui.get_result_text();
+        let text = if result.trim().is_empty() {
+            self.ui.get_source_text()
+        } else {
+            result
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        self.ui.set_status_text("".into());
+        let ui = self.ui.as_weak();
+        crate::speak::speak(text.to_string(), move |message| {
+            let _ = ui.upgrade_in_event_loop(move |ui| ui.set_status_text(message.into()));
+        });
     }
 
     fn cancel_translation(&self) {
