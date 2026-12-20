@@ -1,6 +1,6 @@
 # Arquitectura de tikray
 
-Estado: base técnica del MVP, 2026-12-19. Se ajusta durante el desarrollo, y cuando el prototipo valide o descarte cada punto marcado como pendiente.
+Estado: base técnica del MVP, 2026-12-19, actualizada con el resultado del prototipo (decisión 0005). Se ajusta durante el desarrollo.
 
 ## Estilo: puertos y adaptadores
 
@@ -117,11 +117,11 @@ tikray/
             └── migrations.rs        # esquema versionado con PRAGMA user_version
 ```
 
-Hoy solo existe `crates/tikray` con un `main.rs` mínimo. El resto se crea a medida que cada parte entra en el prototipo o en el MVP.
+Tras el prototipo existen `tikray`, `tikray-core`, `tikray-providers` y `tikray-platform-windows`, con parte de los módulos de arriba (más `popup.rs`, que muestra la ventana sin robar el foco). El resto se crea en el MVP.
 
 ## Contratos del núcleo
 
-Boceto; los nombres y firmas pueden cambiar durante el prototipo.
+`TranslateProvider` y `TranslateEvent` tienen la forma validada en el prototipo (decisión 0005); `settings_schema` y `supported_langs` llegan en H1. `OcrProvider` y `TtsProvider` siguen siendo boceto.
 
 ```rust
 #[async_trait::async_trait]
@@ -131,15 +131,17 @@ pub trait TranslateProvider: Send + Sync {
     fn settings_schema(&self) -> SettingsSchema;
     fn supported_langs(&self) -> LangSupport;
 
-    /// Emite eventos a medida que llega la respuesta (streaming) y termina con Done o Failed.
+    /// Devuelve el texto completo. Con streaming, también envía cada fragmento por `deltas`.
+    /// No recibe token de cancelación: el orquestador cancela descartando el future.
     async fn translate(
         &self,
-        request: TranslateRequest,
-        events: EventSink<TranslateEvent>,
-        cancel: CancellationToken,
-    ) -> Result<(), ProviderError>;
+        request: &TranslateRequest,
+        deltas: &DeltaSink,
+    ) -> Result<String, ProviderError>;
 }
 
+/// Lo emite el orquestador, no el proveedor, y llega dentro de
+/// `Update { request: RequestId, provider: &'static str, event }`.
 pub enum TranslateEvent {
     Started,
     Delta(String), // fragmento de texto, para proveedores con streaming
@@ -198,7 +200,7 @@ pub enum FieldKind {
 2. La app pide el texto seleccionado: primero por UI Automation y, si falla, simulando Ctrl+C y restaurando el portapapeles.
 3. La app muestra la ventana principal junto al cursor y arma un `TranslateRequest`.
 4. El orquestador lanza cada proveedor activo en su propia tarea de tokio, todas con el mismo `CancellationToken`.
-5. Cada proveedor emite `TranslateEvent` por un canal; los que tienen streaming envían `Delta` a medida que llega el texto.
+5. El orquestador emite un `TranslateEvent` por proveedor al empezar y al terminar; los proveedores con streaming suman un `Delta` por cada fragmento que llega.
 6. La app recibe los eventos y actualiza la tarjeta de cada servicio con `Weak::upgrade_in_event_loop` de Slint.
 7. Cuando todos terminan, `tikray-storage` guarda la entrada en el historial.
 
@@ -245,9 +247,11 @@ CI en GitHub Actions sobre `windows-latest`: `cargo fmt --check`, `cargo clippy 
 
 Nombres, idioma y escritura: [nomenclatura.md](nomenclatura.md). Un proveedor es un archivo y se activa agregándolo en `crates/tikray/src/registry.rs`.
 
-## Pendiente de validar en el prototipo
+## Validado en el prototipo
 
-- Atajos globales: el crate `global-hotkey` o `RegisterHotKey` directo con windows-rs, y en qué hilo se registran.
-- Capa de selección de captura: ventana transparente de Slint o ventana Win32 propia.
-- Reproducción de audio: crate `rodio` o `MediaPlayer` de WinRT.
-- Popup junto al cursor sin robar el foco a la aplicación de origen.
+Detalle y mediciones en la [decisión 0005](decisiones/0005-resultado-del-prototipo.md).
+
+- Atajos globales: `RegisterHotKey` directo con windows-rs, en un hilo propio con su `GetMessageW`.
+- Capa de selección de captura: ventana de Slint sin marco con la foto congelada de la pantalla.
+- Reproducción de audio: `MediaPlayer` de WinRT.
+- Popup junto al cursor sin robar el foco: Slint crea la ventana sin activarla y `tikray-platform-windows` la muestra con `SW_SHOWNOACTIVATE` y `WS_EX_NOACTIVATE`.
