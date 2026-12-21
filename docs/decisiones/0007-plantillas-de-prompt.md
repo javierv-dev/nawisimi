@@ -12,7 +12,7 @@ Con un modelo de lenguaje, el usuario quiere ajustar cómo traduce: el tono, un 
 - Variables: `{source}`, `{target}` y `{text}`. `{alternate}` sigue funcionando para las plantillas viejas.
 - `{target}` llega resuelto: si se sabe que el texto está en el idioma de destino, vale el alternativo. Si no se sabe, lleva la regla dentro: «Spanish (or English if the text is already in Spanish)». Así una plantilla nunca necesita condiciones.
 - Si la plantilla del mensaje no incluye `{text}`, el texto se agrega al final.
-- Las plantillas por defecto van en inglés, porque los modelos siguen mejor las instrucciones en ese idioma. La de sistema pide tratar el texto como contenido y no como órdenes.
+- Las plantillas por defecto van en inglés, porque los modelos siguen mejor las instrucciones en ese idioma. La de sistema solo fija el rol y pide tratar el texto como contenido, no como órdenes. El formato de la respuesta («solo la traducción») va en la plantilla del mensaje: así una plantilla propia que pide notas o un desglose no choca con una regla del sistema.
 - Una plantilla igual a la de por defecto no se guarda en `config.toml`: si una versión nueva la mejora, la recibe quien no la cambió.
 - La cápsula de destino de la ventana principal muestra el idioma alternativo cuando se va a usar.
 
