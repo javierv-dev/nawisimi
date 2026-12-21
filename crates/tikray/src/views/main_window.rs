@@ -7,7 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::langs::{lang_name, lang_position, langs_in_order};
-use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+use slint::winit_030::{
+    EventResult, WinitWindowAccessor,
+    winit::event::{ElementState, WindowEvent},
+};
 use slint::{
     Color, ComponentHandle, Model, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer,
     TimerMode, VecModel,
@@ -168,12 +171,23 @@ impl MainWindowView {
         // salvo que esté fijada.
         let weak = Rc::downgrade(&view);
         view.ui.window().on_winit_window_event(move |_, event| {
-            if let WindowEvent::Focused(false) = event {
-                with_view(&weak, |view| {
+            match event {
+                WindowEvent::Focused(false) => with_view(&weak, |view| {
                     if view.takes_focus.get() && !view.ui.get_pinned() {
                         view.hide();
                     }
-                });
+                }),
+                // Abierta sin foco (selección u OCR), un clic dentro significa que el usuario
+                // quiere editar: la ventana toma el foco para que el teclado llegue a ella.
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                } => with_view(&weak, |view| {
+                    if !view.takes_focus.get() {
+                        view.take_focus_on_click();
+                    }
+                }),
+                _ => {}
             }
             EventResult::Propagate
         });
@@ -224,6 +238,20 @@ impl MainWindowView {
                     view.ui.invoke_focus_input();
                 }
             });
+        });
+    }
+
+    /// Pasa la ventana abierta sin foco a ventana con foco. Se difiere a la siguiente vuelta del
+    /// event loop: cambiar el estilo y activar la ventana dentro del evento de winit generaría
+    /// mensajes anidados. El clic acaba de llegar a este proceso, así que Windows permite
+    /// `SetForegroundWindow`. Desde ahí se comporta como al abrirla con el atajo: un clic en
+    /// otra app la oculta, salvo que esté fijada.
+    fn take_focus_on_click(self: &Rc<Self>) {
+        let Some(hwnd) = self.hwnd.get() else { return };
+        self.takes_focus.set(true);
+        Timer::single_shot(Duration::ZERO, move || {
+            popup::set_no_activate(hwnd, false);
+            popup::show(hwnd, true);
         });
     }
 
