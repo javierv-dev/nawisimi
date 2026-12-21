@@ -47,12 +47,7 @@ pub fn open() {
 
 /// Actualiza el tema de la ventana si está abierta.
 pub(super) fn refresh_theme() {
-    let view = VIEW.with(|cell| cell.borrow().clone());
-    if let Some(view) = view {
-        view.ui
-            .global::<crate::ui::Theme>()
-            .set_dark(super::is_dark());
-    }
+    with_view(|view| super::refresh_secondary_theme(&view.ui));
 }
 
 /// Vuelve a escribir los textos de la ventana si está abierta (cambió el idioma de la interfaz).
@@ -88,6 +83,7 @@ struct HistoryView {
 impl HistoryView {
     fn new() -> Result<Rc<Self>, slint::PlatformError> {
         let ui = HistoryWindow::new()?;
+        super::watch_secondary_theme(&ui);
         ui.on_filter_changed(|| with_view(HistoryView::reload));
         ui.on_toggle_favorite(|index| with_view(|view| view.toggle_favorite(index)));
         ui.on_delete_entry(|index| with_view(|view| view.delete_entry(index)));
@@ -111,10 +107,7 @@ impl HistoryView {
             self.ui.set_notice("".into());
             self.reload();
         }
-        self.ui
-            .global::<crate::ui::Theme>()
-            .set_dark(super::is_dark());
-        if let Err(error) = super::settings::show_and_focus(&self.ui) {
+        if let Err(error) = super::show_and_focus(&self.ui) {
             tracing::error!("no se pudo mostrar el historial: {error}");
         }
     }

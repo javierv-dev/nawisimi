@@ -1,5 +1,5 @@
 import { LineEdit, ScrollView, Palette } from "std-widgets.slint";
-import { Theme, Icons, Glyph, IconButton, SecondaryButton } from "theme.slint";
+import { Theme, Icons, Glyph, ButtonSurface, IconButton, SecondaryButton } from "theme.slint";
 
 // La traducción de un servicio dentro de una entrada del historial.
 export struct HistoryResultRow {
@@ -21,20 +21,18 @@ export struct HistoryRow {
 }
 
 // Chip que se enciende y se apaga (filtro de favoritos).
-component Chip inherits Rectangle {
+component Chip inherits ButtonSurface {
     in property <string> text;
     in property <string> glyph;
     in property <bool> active;
-    callback clicked();
     height: 30px;
     border-radius: 15px;
-    border-width: 1px;
-    border-color: active ? Theme.accent : Theme.border;
-    background: active ? Theme.accent-soft : touch.has-hover ? Theme.subtle : transparent;
-    accessible-role: button;
+    rest-border-width: 1px;
+    rest-border-color: active ? Theme.accent : Theme.border;
+    background: active ? Theme.accent-soft : self.has-hover ? Theme.subtle : transparent;
     accessible-label: text;
+    accessible-checkable: true;
     accessible-checked: active;
-    accessible-action-default => { root.clicked(); }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -47,10 +45,6 @@ component Chip inherits Rectangle {
             color: root.active ? Theme.accent : Theme.text;
             vertical-alignment: center;
         }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -83,70 +77,121 @@ export component HistoryWindow inherits Window {
     changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
 
+    function dismiss-confirmation() {
+        root.confirm-clear = false;
+        clear-trigger.focus-control();
+    }
+
     VerticalLayout {
         padding: 16px;
         spacing: 10px;
 
-        HorizontalLayout {
-            spacing: 8px;
-            LineEdit {
-                horizontal-stretch: 1;
-                text <=> root.query;
-                placeholder-text: @tr("Buscar en el texto y en las traducciones");
-                accessible-label: @tr("Buscar en el historial");
-                edited(text) => { root.filter-changed(); }
-            }
-            Chip {
-                text: @tr("Favoritos");
-                glyph: "\u{E735}";
-                active: root.favorites-only;
-                clicked => {
-                    root.favorites-only = !root.favorites-only;
-                    root.filter-changed();
-                }
-            }
-            SecondaryButton {
-                text: @tr("Borrar todo");
-                danger: true;
-                clicked => { root.confirm-clear = !root.confirm-clear; }
-            }
-        }
-
-        if root.confirm-clear: Rectangle {
-            border-radius: 8px;
-            background: Theme.error-soft;
-            border-width: 1px;
-            border-color: Theme.error.transparentize(60%);
-            VerticalLayout {
-                padding: 12px;
+        VerticalLayout {
+            HorizontalLayout {
                 spacing: 8px;
-                Text {
-                    text: @tr("¿Borrar el historial? No se puede deshacer.");
-                    font-size: 13px;
-                    color: Theme.text;
-                    wrap: word-wrap;
+                LineEdit {
+                    horizontal-stretch: 1;
+                    enabled: !root.confirm-clear;
+                    text <=> root.query;
+                    placeholder-text: @tr("Buscar en el texto y en las traducciones");
+                    accessible-label: @tr("Buscar en el historial");
+                    edited(text) => { root.filter-changed(); }
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    SecondaryButton {
-                        text: @tr("Cancelar");
-                        clicked => { root.confirm-clear = false; }
+                Chip {
+                    text: @tr("Favoritos");
+                    glyph: "\u{E735}";
+                    enabled: !root.confirm-clear;
+                    active: root.favorites-only;
+                    clicked => {
+                        root.favorites-only = !root.favorites-only;
+                        root.filter-changed();
                     }
-                    SecondaryButton {
-                        text: @tr("Borrar y conservar favoritos");
-                        danger: true;
-                        clicked => {
-                            root.confirm-clear = false;
-                            root.clear-all(true);
+                }
+                clear-trigger := SecondaryButton {
+                    text: @tr("Borrar todo");
+                    danger: true;
+                    enabled: !root.confirm-clear;
+                    clicked => {
+                        root.confirm-clear = true;
+                        cancel-clear.focus-control();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: root.confirm-clear ? confirmation-content.preferred-height + 10px : 0px;
+                Rectangle {
+                    x: 0px;
+                    y: 10px;
+                    height: confirmation-content.preferred-height;
+                    visible: root.confirm-clear;
+                    border-radius: 8px;
+                    background: Theme.error-soft;
+                    border-width: 1px;
+                    border-color: Theme.error.transparentize(60%);
+                    accessible-role: groupbox;
+                    accessible-label: confirmation-label.text;
+
+                    FocusScope {
+                        focus-on-click: false;
+                        focus-on-tab-navigation: false;
+                        capture-key-pressed(event) => {
+                            if (event.text == Key.Escape) {
+                                root.dismiss-confirmation();
+                                return accept;
+                            }
+                            // Solo las tres acciones de la confirmación participan en el ciclo.
+                            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                                if (event.modifiers.shift || event.text == Key.Backtab) {
+                                    if (cancel-clear.has-focus) { confirm-delete-all.focus-control(); }
+                                    else if (confirm-delete-all.has-focus) { keep-favorites.focus-control(); }
+                                    else { cancel-clear.focus-control(); }
+                                } else {
+                                    if (cancel-clear.has-focus) { keep-favorites.focus-control(); }
+                                    else if (keep-favorites.has-focus) { confirm-delete-all.focus-control(); }
+                                    else { cancel-clear.focus-control(); }
+                                }
+                                return accept;
+                            }
+                            reject
                         }
-                    }
-                    SecondaryButton {
-                        text: @tr("Borrar todo");
-                        danger: true;
-                        clicked => {
-                            root.confirm-clear = false;
-                            root.clear-all(false);
+
+                        confirmation-content := VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            confirmation-label := Text {
+                                text: @tr("El borrado afecta a todo el historial, aunque hayas aplicado filtros. No se puede deshacer.");
+                                font-size: 13px;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                cancel-clear := SecondaryButton {
+                                    text: @tr("Cancelar");
+                                    enabled: root.confirm-clear;
+                                    clicked => { root.dismiss-confirmation(); }
+                                }
+                                keep-favorites := SecondaryButton {
+                                    text: @tr("Borrar y conservar favoritos");
+                                    enabled: root.confirm-clear;
+                                    danger: true;
+                                    clicked => {
+                                        root.dismiss-confirmation();
+                                        root.clear-all(true);
+                                    }
+                                }
+                                confirm-delete-all := SecondaryButton {
+                                    text: @tr("Borrar todo");
+                                    enabled: root.confirm-clear;
+                                    danger: true;
+                                    clicked => {
+                                        root.dismiss-confirmation();
+                                        root.clear-all(false);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -170,6 +215,7 @@ export component HistoryWindow inherits Window {
         }
 
         if root.rows.length > 0: ScrollView {
+            enabled: !root.confirm-clear;
             vertical-stretch: 1;
             content-height: list.preferred-height;
             list := VerticalLayout {
@@ -204,6 +250,7 @@ export component HistoryWindow inherits Window {
                                 glyph: row.favorite ? "\u{E735}" : "\u{E734}";
                                 tooltip: row.favorite ? @tr("Quitar de favoritos") : @tr("Marcar como favorito");
                                 size: 28px;
+                                enabled: !root.confirm-clear;
                                 active: row.favorite;
                                 clicked => { root.toggle-favorite(index); }
                             }
@@ -211,6 +258,7 @@ export component HistoryWindow inherits Window {
                                 glyph: Icons.delete;
                                 tooltip: @tr("Borrar esta entrada");
                                 size: 28px;
+                                enabled: !root.confirm-clear;
                                 clicked => { root.delete-entry(index); }
                             }
                         }
@@ -243,6 +291,7 @@ export component HistoryWindow inherits Window {
                                 glyph: Icons.copy;
                                 tooltip: @tr("Copiar la traducción");
                                 size: 28px;
+                                enabled: !root.confirm-clear;
                                 clicked => { root.copy-result(index, result-index); }
                             }
                         }

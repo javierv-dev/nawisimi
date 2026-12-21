@@ -75,6 +75,27 @@ export component CaptureOverlay inherits Window {
             border-color: #3b82f6;
         }
 
+        // El aviso no debe tapar los píxeles que se están seleccionando.
+        Rectangle {
+            visible: !root.dragging;
+            width: min(root.width - 24px, 390px);
+            height: instructions.preferred-height;
+            x: (root.width - self.width) / 2;
+            y: 20px;
+            border-radius: 8px;
+            background: #1b1b1b;
+            instructions := VerticalLayout {
+                padding: 12px;
+                Text {
+                    text: @tr("Arrastra para seleccionar una región. Esc cancela.");
+                    color: #ffffff;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
         TouchArea {
             mouse-cursor: crosshair;
             pointer-event(event) => {

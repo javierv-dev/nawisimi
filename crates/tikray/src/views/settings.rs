@@ -9,11 +9,8 @@
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
 
-use slint::winit_030::WinitWindowAccessor;
-use slint::winit_030::winit::platform::windows::WindowExtWindows;
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tikray_core::Lang;
 use tikray_core::settings_schema::{FieldKind, SettingValue, SettingsSchema, SettingsValues};
 use tikray_core::{ProviderDescriptor, TranslateProvider};
@@ -71,9 +68,7 @@ pub fn open_at_provider(provider_id: &str) {
 pub(super) fn refresh_theme() {
     let view = VIEW.with(|cell| cell.borrow().clone());
     if let Some(view) = view {
-        view.ui
-            .global::<crate::ui::Theme>()
-            .set_dark(super::is_dark());
+        super::refresh_secondary_theme(&view.ui);
     }
 }
 
@@ -681,8 +676,6 @@ fn format_number(value: f64) -> String {
 
 struct State {
     translators: Vec<ProviderDescriptor<dyn TranslateProvider>>,
-    /// Ids de las filas de la lista, en el orden en que se muestran.
-    row_ids: Vec<String>,
     selected: Option<String>,
     form: Option<FormState>,
     form_message: Option<(String, bool)>,
@@ -692,6 +685,7 @@ struct State {
 
 struct SettingsView {
     ui: SettingsWindow,
+    services: Rc<VecModel<ServiceRow>>,
     state: RefCell<State>,
 }
 
@@ -713,48 +707,6 @@ fn present(provider_id: Option<&str>) {
     }
 }
 
-/// Muestra una ventana de Slint centrada (si estaba oculta) y la trae al frente. `main.rs` la crea
-/// sin activarla y sin ícono en la barra de tareas (ajustes pensados para la ventana principal),
-/// así que aquí se corrigen.
-pub(super) fn show_and_focus<C: ComponentHandle + 'static>(
-    ui: &C,
-) -> Result<(), slint::PlatformError> {
-    let was_visible = ui.window().is_visible();
-    if !was_visible {
-        super::center_on_cursor_monitor(ui.window());
-    }
-    ui.show()?;
-    bring_to_front(ui);
-    if !was_visible {
-        // La primera vez el tamaño se conoce recién después de `show`.
-        let weak = ui.as_weak();
-        Timer::single_shot(Duration::ZERO, move || {
-            if let Some(ui) = weak.upgrade() {
-                super::center_on_cursor_monitor(ui.window());
-            }
-        });
-    }
-    Ok(())
-}
-
-fn bring_to_front<C: ComponentHandle + 'static>(ui: &C) {
-    fn focus(window: &slint::Window) {
-        window.with_winit_window(|window| {
-            window.set_skip_taskbar(false);
-            window.set_minimized(false);
-            window.focus_window();
-        });
-    }
-    focus(ui.window());
-    // La primera vez la ventana nativa existe recién en la siguiente vuelta del event loop.
-    let weak = ui.as_weak();
-    Timer::single_shot(Duration::ZERO, move || {
-        if let Some(ui) = weak.upgrade() {
-            focus(ui.window());
-        }
-    });
-}
-
 fn with_view(weak: &Weak<SettingsView>, action: impl FnOnce(&SettingsView)) {
     if let Some(view) = weak.upgrade() {
         action(&view);
@@ -773,11 +725,14 @@ fn strings(items: impl IntoIterator<Item = impl AsRef<str>>) -> ModelRc<SharedSt
 impl SettingsView {
     fn new() -> Result<Rc<Self>, slint::PlatformError> {
         let ui = SettingsWindow::new()?;
+        super::watch_secondary_theme(&ui);
+        let services = Rc::new(VecModel::default());
+        ui.set_services(services.clone().into());
         let view = Rc::new(Self {
             ui,
+            services,
             state: RefCell::new(State {
                 translators: registry::translate_descriptors(),
-                row_ids: Vec::new(),
                 selected: None,
                 form: None,
                 form_message: None,
@@ -878,10 +833,7 @@ impl SettingsView {
             self.ui.set_section(1);
             self.select_provider(provider_id);
         }
-        self.ui
-            .global::<crate::ui::Theme>()
-            .set_dark(super::is_dark());
-        if let Err(error) = show_and_focus(&self.ui) {
+        if let Err(error) = super::show_and_focus(&self.ui) {
             tracing::error!("no se pudo mostrar la configuración: {error}");
         }
     }
@@ -1024,43 +976,46 @@ impl SettingsView {
     fn refresh_services(&self) {
         let config = app::core().config();
         let broken = app::core().broken_providers();
-        let mut state = self.state.borrow_mut();
+        let state = self.state.borrow();
         let all: Vec<&str> = state.translators.iter().map(|d| d.id).collect();
         let ordered = ordered_services(&config.enabled_providers, &all);
         let enabled_count = ordered.iter().filter(|entry| entry.enabled).count();
-        let rows: Vec<ServiceRow> = ordered
-            .iter()
-            .enumerate()
-            .map(|(position, entry)| {
-                let name = state
-                    .translators
-                    .iter()
-                    .find(|d| d.id == entry.id)
-                    .map_or(entry.id.as_str(), |d| d.display_name);
-                ServiceRow {
-                    id: entry.id.as_str().into(),
-                    name: name.into(),
-                    enabled: entry.enabled,
-                    selected: state.selected.as_deref() == Some(entry.id.as_str()),
-                    needs_setup: entry.enabled && broken.iter().any(|b| b.id == entry.id),
-                    can_move_up: entry.enabled && position > 0,
-                    can_move_down: entry.enabled && position + 1 < enabled_count,
-                }
-            })
-            .collect();
-        state.row_ids = ordered.into_iter().map(|entry| entry.id).collect();
-        drop(state);
-        self.ui.set_services(ModelRc::new(VecModel::from(rows)));
+        // El registro es fijo para la ventana. Actualizar el modelo conserva los controles
+        // existentes y evita perder el foco al elegir otro formulario.
+        for (position, entry) in ordered.iter().enumerate() {
+            let name = state
+                .translators
+                .iter()
+                .find(|d| d.id == entry.id)
+                .map_or(entry.id.as_str(), |d| d.display_name);
+            let row = ServiceRow {
+                id: entry.id.as_str().into(),
+                name: name.into(),
+                enabled: entry.enabled,
+                selected: state.selected.as_deref() == Some(entry.id.as_str()),
+                needs_setup: entry.enabled && broken.iter().any(|b| b.id == entry.id),
+                can_move_up: entry.enabled && position > 0,
+                can_move_down: entry.enabled && position + 1 < enabled_count,
+            };
+            match self.services.row_data(position) {
+                Some(previous) if previous != row => self.services.set_row_data(position, row),
+                None => self.services.push(row),
+                _ => {}
+            }
+        }
     }
 
-    fn row_id(&self, index: i32) -> Option<String> {
-        let index = usize::try_from(index).ok()?;
-        self.state.borrow().row_ids.get(index).cloned()
+    fn row_id(&self, index: i32) -> Option<SharedString> {
+        self.services
+            .row_data(usize::try_from(index).ok()?)
+            .map(|row| row.id)
     }
 
     fn select_row(&self, index: i32) {
-        if let Some(id) = self.row_id(index) {
-            self.select_provider(&id);
+        let Some(id) = self.row_id(index) else { return };
+        let already_selected = self.state.borrow().selected.as_deref() == Some(id.as_str());
+        if !already_selected {
+            self.select_provider(id.as_str());
         }
     }
 
@@ -1164,24 +1119,16 @@ impl SettingsView {
     fn toggle_service(&self, index: i32, on: bool) {
         let Some(id) = self.row_id(index) else { return };
         let result = app::core().update_config(|config| {
-            set_enabled(&mut config.enabled_providers, &id, on);
+            set_enabled(&mut config.enabled_providers, id.as_str(), on);
         });
         match result {
-            Ok(()) => {
-                super::main_window::config_changed();
-                if on {
-                    // Al activarlo se abre su formulario: si le faltan datos, se ven enseguida.
-                    self.select_provider(&id);
-                } else {
-                    self.refresh_services();
-                }
-            }
+            Ok(()) => super::main_window::config_changed(),
             Err(error) => {
                 self.set_form_message(&save_failed(&error), true);
                 self.show_form();
-                self.refresh_services();
             }
         }
+        self.refresh_services();
     }
 
     fn move_service(&self, index: i32, delta: i32) {
@@ -1195,9 +1142,12 @@ impl SettingsView {
             .collect();
         let mut moved = false;
         let result = app::core().update_config(|config| {
-            moved = move_enabled(&mut config.enabled_providers, &id, delta, |candidate| {
-                known.contains(&candidate)
-            });
+            moved = move_enabled(
+                &mut config.enabled_providers,
+                id.as_str(),
+                delta,
+                |candidate| known.contains(&candidate),
+            );
         });
         match result {
             Ok(()) => {

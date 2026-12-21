@@ -47,47 +47,86 @@ export component Glyph inherits Text {
     accessible-role: none;
 }
 
+// Superficie compartida: ratón, teclado y accesibilidad ejecutan la misma acción.
+export component ButtonSurface inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <bool> tab-stop: true;
+    in property <bool> focus-highlight;
+    in property <length> rest-border-width;
+    in property <color> rest-border-color: transparent;
+    in property <color> focus-color: Theme.accent;
+    out property <bool> has-hover: touch.has-hover && root.enabled;
+    out property <bool> has-focus: keys.has-focus;
+    callback clicked();
+
+    border-width: root.enabled && (root.has-focus || root.focus-highlight) ? 2px : root.rest-border-width;
+    border-color: root.enabled && (root.has-focus || root.focus-highlight) ? root.focus-color : root.rest-border-color;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    forward-focus: keys;
+
+    public function focus-control() {
+        if (root.enabled) {
+            keys.focus();
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.tab-stop) {
+                root.focus-control();
+            }
+            root.clicked();
+        }
+    }
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.tab-stop;
+        key-pressed(event) => {
+            if (root.enabled && self.has-focus && (event.text == Key.Return || event.text == Key.Space)) {
+                if (!event.repeat) {
+                    root.clicked();
+                }
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
 // Botón de ícono. `tooltip` es el nombre accesible (lectores de pantalla y UI Automation).
-export component IconButton inherits Rectangle {
+export component IconButton inherits ButtonSurface {
     in property <string> glyph;
     in property <string> tooltip;
     in property <bool> active;
-    in property <bool> enabled: true;
     in property <length> size: 30px;
-    callback clicked();
     width: size;
     height: size;
     border-radius: 6px;
-    background: active ? Theme.accent-soft : touch.has-hover && enabled ? Theme.subtle : transparent;
-    opacity: enabled ? 1 : 0.4;
-    accessible-role: button;
+    background: active ? Theme.accent-soft : self.has-hover ? Theme.subtle : transparent;
+    opacity: self.enabled ? 1 : 0.4;
     accessible-label: tooltip;
-    accessible-action-default => { if (root.enabled) { root.clicked(); } }
     Glyph {
         text: root.glyph;
         color: root.active ? Theme.accent : Theme.muted;
     }
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 // Botón principal con fondo de acento, ícono opcional y texto.
-export component PrimaryButton inherits Rectangle {
+export component PrimaryButton inherits ButtonSurface {
     in property <string> text;
     in property <string> glyph;
-    in property <bool> enabled: true;
-    callback clicked();
     height: 30px;
     min-width: 96px;
     border-radius: 7px;
-    background: touch.has-hover && enabled ? Theme.accent.darker(10%) : Theme.accent;
-    opacity: enabled ? 1 : 0.5;
-    accessible-role: button;
+    focus-color: Theme.on-accent;
+    background: self.has-hover ? Theme.accent.darker(10%) : Theme.accent;
+    opacity: self.enabled ? 1 : 0.5;
     accessible-label: text;
-    accessible-action-default => { if (root.enabled) { root.clicked(); } }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -102,31 +141,22 @@ export component PrimaryButton inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 // Botón secundario: borde fino y fondo transparente. `danger` lo pinta con el color de error
 // (borrar, quitar claves).
-export component SecondaryButton inherits Rectangle {
+export component SecondaryButton inherits ButtonSurface {
     in property <string> text;
     in property <string> glyph;
-    in property <bool> enabled: true;
     in property <bool> danger;
-    callback clicked();
     height: 30px;
     min-width: 80px;
     border-radius: 7px;
-    border-width: 1px;
-    border-color: danger ? Theme.error.transparentize(50%) : Theme.border;
-    background: touch.has-hover && enabled ? (danger ? Theme.error-soft : Theme.subtle) : transparent;
-    opacity: enabled ? 1 : 0.5;
-    accessible-role: button;
+    rest-border-width: 1px;
+    rest-border-color: danger ? Theme.error.transparentize(50%) : Theme.border;
+    background: self.has-hover ? (danger ? Theme.error-soft : Theme.subtle) : transparent;
+    opacity: self.enabled ? 1 : 0.5;
     accessible-label: text;
-    accessible-action-default => { if (root.enabled) { root.clicked(); } }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -143,10 +173,5 @@ export component SecondaryButton inherits Rectangle {
             font-size: 13px;
             vertical-alignment: center;
         }
-    }
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
