@@ -11,5 +11,6 @@ Cada archivo registra una decisión importante: qué se decidió, por qué y qu�
 | [0005](0005-resultado-del-prototipo.md) | Resultado del prototipo: Slint sirve y elecciones técnicas | Aceptada |
 | [0006](0006-deteccion-de-idioma.md) | Detección de idioma con whichlang | Aceptada |
 | [0007](0007-plantillas-de-prompt.md) | Plantillas de prompt en los proveedores compatibles con OpenAI | Aceptada |
+| [0008](0008-traducciones-de-la-interfaz.md) | Traducciones de la interfaz: español como base y un `.po` compartido por Slint y Rust | Aceptada |
 
 Formato de cada archivo: **Contexto** (el problema), **Decisión**, **Consecuencias** (qué se gana y qué se paga) y **Descartado** (alternativas y por qué no).

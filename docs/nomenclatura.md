@@ -8,7 +8,7 @@ Reglas de nombres y de escritura. Ante la duda, elegir el nombre más claro aunq
 | --- | --- | --- |
 | Código: tipos, funciones, variables, archivos | Inglés | `TranslateProvider`, `selection.rs` |
 | Comentarios, documentación, commits | Español | `// Cancela la petición anterior antes de empezar` |
-| Textos de la interfaz | Claves en inglés, traducidas con `@tr` de Slint | `@tr("Copy")` |
+| Textos de la interfaz | Español: la frase visible es la clave de `@tr` (ver «Textos traducibles») | `@tr("Copiar")` |
 
 ## Escritura
 
@@ -52,6 +52,19 @@ Solo las de uso universal: `ocr`, `tts`, `http`, `url`, `id`, `ui`. Nada de `cfg
 | Archivo | kebab-case | `main-window.slint` |
 | Componente | PascalCase | `ResultCard` |
 | Propiedad y callback | kebab-case (convención de Slint) | `source-text`, `copy-clicked` |
+
+### Textos traducibles
+
+Las traducciones usan gettext (el sistema de Slint): lo que va en `@tr("…")` es a la vez el texto en español que se muestra y la clave para buscar su traducción. Por eso es una frase normal, con espacios, y no un identificador como `traducir_a`: si faltara una traducción, se vería la frase y no el identificador.
+
+| Regla | Bien | Mal |
+| --- | --- | --- |
+| El texto exacto que ve el usuario, en español neutro, con tildes, `¿`, `¡` y `ñ` | `@tr("¿Borrar el historial?")` | `@tr("borrar_historial")` |
+| Los datos variables van con `{}`, nunca pegando trozos: el orden de las palabras cambia entre idiomas | `@tr("Copiado hace {} s", seconds)` | `@tr("Copiado hace ") + seconds` |
+| Si la misma frase significa cosas distintas según el lugar, se agrega un contexto antes de `=>` | `@tr("Archivo" => "Abrir")` | Dos `@tr("Abrir")` con sentidos distintos |
+| Una frase repetida se escribe igual en todos lados, para que se traduzca una sola vez | `@tr("Guardar")` en todas las ventanas | `@tr("Guardar")` y `@tr("Guardar.")` |
+
+Cambiar una frase en español cambia su clave: la traducción al inglés queda marcada como pendiente hasta revisarla.
 
 ## Datos
 
