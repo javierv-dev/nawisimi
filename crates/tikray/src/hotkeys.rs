@@ -169,8 +169,14 @@ fn run(action: Action) {
             // Leer la selección bloquea (habla con la otra app): se hace en un hilo aparte para no
             // demorar otros atajos, y la ventana se abre con el resultado.
             thread::spawn(|| {
-                let text = read_selection();
-                with_views_later(move |views| views.main.show_source(text, Notice::NoSelection));
+                let found = read_selection();
+                with_views_later(move |views| match found {
+                    Found::Text(text) => views.main.show_source(Some(text), Notice::None),
+                    Found::RecentClipboard { text, age } => {
+                        views.main.show_clipboard_source(text, age);
+                    }
+                    Found::Nothing(notice) => views.main.show_source(None, notice),
+                });
             });
         }
         Action::OcrCapture => start_capture(),
@@ -264,15 +270,29 @@ pub fn recognize_region(region: Capture) {
     });
 }
 
+/// Resultado de leer la selección.
+enum Found {
+    Text(String),
+    /// Terminal sin selección visible: el texto salió del portapapeles, copiado hace `age`.
+    RecentClipboard {
+        text: String,
+        age: Duration,
+    },
+    /// Sin texto; el aviso dice qué hacer.
+    Nothing(Notice),
+}
+
 /// Lee la selección e informa por consola el método y el tiempo, sin el texto: los logs no deben
-/// guardar lo que el usuario selecciona. `TIKRAY_SELECTION=uia|clipboard` fuerza un método para
-/// probarlo por separado.
-fn read_selection() -> Option<String> {
+/// guardar lo que el usuario selecciona. `TIKRAY_SELECTION=uia|clipboard|recent` fuerza un método
+/// para probarlo por separado.
+fn read_selection() -> Found {
     let start = Instant::now();
     let tag = |method| move |text: Option<String>| text.map(|text| (text, method));
     let result = match std::env::var("TIKRAY_SELECTION").as_deref() {
         Ok("uia") => selection::read_with_ui_automation().map(tag(Method::UiAutomation)),
         Ok("clipboard") => selection::read_with_clipboard().map(tag(Method::Clipboard)),
+        Ok("recent") => selection::read_recent_clipboard()
+            .map(|found| found.map(|(text, age)| (text, Method::RecentClipboard { age }))),
         _ => selection::read().map(|found| found.map(|found| (found.text, found.method))),
     };
     let ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -280,16 +300,29 @@ fn read_selection() -> Option<String> {
         Ok(Some((text, method))) => {
             let chars = text.chars().count();
             eprintln!("[selección] {method:?}, {ms:.1} ms, {chars} caracteres");
-            Some(text)
+            match method {
+                Method::RecentClipboard { age } => Found::RecentClipboard { text, age },
+                _ => Found::Text(text),
+            }
         }
         Ok(None) => {
             eprintln!("[selección] sin texto, {ms:.1} ms");
-            None
+            Found::Nothing(no_text_notice())
         }
         Err(error) => {
             eprintln!("[selección] {error}");
-            None
+            Found::Nothing(no_text_notice())
         }
+    }
+}
+
+/// Aviso cuando no hay texto. En una terminal la selección no se puede leer (ni enviar Ctrl+C): hay
+/// que copiar el texto antes.
+fn no_text_notice() -> Notice {
+    if selection::foreground_is_terminal() {
+        Notice::NoSelectionTerminal
+    } else {
+        Notice::NoSelection
     }
 }
 

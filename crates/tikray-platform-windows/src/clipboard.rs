@@ -9,13 +9,15 @@
 //! copiar cientos de megabytes (una imagen enorme, por ejemplo) por cada lectura de selección.
 #![allow(unsafe_code)]
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -30,6 +32,26 @@ use windows::core::w;
 pub fn sequence_number() -> u32 {
     // SAFETY: sin argumentos ni efectos.
     unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Número de secuencia con el que tikray dejó el portapapeles en su última escritura propia
+/// (`write_text` o `Snapshot::restore`); 0 si aún no escribió. Sirve para distinguir lo que puso
+/// tikray de lo que copió el usuario (ver `clipboard_watch`).
+static OWN_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+
+/// Número de secuencia que dejó la última escritura de tikray en el portapapeles.
+pub fn own_sequence() -> u32 {
+    OWN_SEQUENCE.load(Ordering::Relaxed)
+}
+
+/// Si el contenido actual pide no entrar al historial ni a la nube (`ExcludeClipboardContentFromMonitorProcessing`):
+/// lo marcan los gestores de contraseñas al copiar una clave.
+pub fn is_excluded_from_history() -> bool {
+    // SAFETY: consulta sin efectos; el formato se registra (o ya existía) por nombre.
+    unsafe {
+        let exclude = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        exclude != 0 && IsClipboardFormatAvailable(exclude).is_ok()
+    }
 }
 
 /// Tope de un formato. Los datos más grandes no se respaldan.
@@ -85,7 +107,7 @@ impl Snapshot {
     /// Deja el portapapeles como estaba al tomar la copia. `owner` debe ser una ventana: si el
     /// portapapeles se abre sin dueño, Windows rechaza `SetClipboardData`.
     pub fn restore(&self, owner: HWND) -> Result<(), windows::core::Error> {
-        let _open = OpenGuard::open(Some(owner))?;
+        let _open = OpenGuard::open_for_write(owner)?;
         // SAFETY: el portapapeles está abierto por `_open` con un dueño.
         unsafe { EmptyClipboard()? };
         // Si el portapapeles estaba vacío, así debe quedar: ni formatos ni marcador.
@@ -150,7 +172,7 @@ pub fn write_text(text: &str) -> Result<(), windows::core::Error> {
     // SetClipboardData exige que el portapapeles tenga dueño; esta ventana solo existe durante
     // la llamada.
     let owner = OwnerWindow::create()?;
-    let _open = OpenGuard::open(Some(owner.0))?;
+    let _open = OpenGuard::open_for_write(owner.0)?;
     // SAFETY: el portapapeles está abierto por `_open` con un dueño.
     unsafe {
         EmptyClipboard()?;
@@ -215,16 +237,29 @@ impl Drop for OwnerWindow {
 }
 
 /// Cierra el portapapeles al salir del alcance.
-struct OpenGuard;
+struct OpenGuard {
+    /// Al cerrar, anota el número de secuencia como propio (ver `OWN_SEQUENCE`).
+    mark_own: bool,
+}
 
 impl OpenGuard {
-    /// Otra app puede tenerlo abierto un instante (por ejemplo, mientras copia): se reintenta.
+    /// Para leer.
     fn open(owner: Option<HWND>) -> Result<Self, windows::core::Error> {
+        Self::open_with(owner, false)
+    }
+
+    /// Para escribir: al cerrar queda anotado que el contenido es de tikray.
+    fn open_for_write(owner: HWND) -> Result<Self, windows::core::Error> {
+        Self::open_with(Some(owner), true)
+    }
+
+    /// Otra app puede tenerlo abierto un instante (por ejemplo, mientras copia): se reintenta.
+    fn open_with(owner: Option<HWND>, mark_own: bool) -> Result<Self, windows::core::Error> {
         let mut attempt = 0;
         loop {
             // SAFETY: `owner` es una ventana válida o None.
             match unsafe { OpenClipboard(owner) } {
-                Ok(()) => return Ok(Self),
+                Ok(()) => return Ok(Self { mark_own }),
                 Err(error) if attempt >= 20 => return Err(error),
                 Err(_) => {
                     attempt += 1;
@@ -237,8 +272,15 @@ impl OpenGuard {
 
 impl Drop for OpenGuard {
     fn drop(&mut self) {
-        // SAFETY: se abrió en `open`.
+        // SAFETY: se abrió en `open_with`.
         let _ = unsafe { CloseClipboard() };
+        // Después de cerrar: Windows suma otro número al cerrar un portapapeles modificado (se
+        // comprobó), y anotar antes dejaría el número propio siempre atrasado. El riesgo es que
+        // otra app copie justo entre el cierre y esta lectura: su copia se tomaría por propia y
+        // el respaldo de terminales no la vería esa vez.
+        if self.mark_own {
+            OWN_SEQUENCE.store(sequence_number(), Ordering::Relaxed);
+        }
     }
 }
 

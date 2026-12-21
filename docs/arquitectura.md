@@ -39,7 +39,7 @@ tikray-providers  tikray-providers  tikray-platform  tikray-storage
 | `tikray-core` | Tipos del dominio, contratos de proveedores, esquema de configuración y orquestador que consulta a los proveedores en paralelo | tokio (sync), tokio-util (cancelación), serde, thiserror, async-trait, whichlang (detección de idioma) |
 | `tikray-providers` | Proveedores oficiales: DeepL y uno compatible con OpenAI (con streaming SSE) | reqwest (rustls, stream), serde_json |
 | `tikray-providers-unofficial` | Proveedores no oficiales: Google web, Microsoft Edge, Edge TTS. Su protocolo cambia sin aviso: cada módulo dice de dónde sale y tiene una prueba `#[ignore]` contra el servicio real | reqwest, tokio-tungstenite (WebSocket de Edge TTS), uuid |
-| `tikray-platform-windows` | Atajos globales, texto seleccionado, captura de pantalla, portapapeles, instancia única, OCR y voz de Windows, reproducción de audio | windows (windows-rs), tokio (`spawn_blocking`) |
+| `tikray-platform-windows` | Atajos globales, texto seleccionado, captura de pantalla, portapapeles (y escucha de sus cambios), instancia única, OCR y voz de Windows, reproducción de audio | windows (windows-rs), tokio (`spawn_blocking`) |
 | `tikray-storage` | Configuración en TOML, API keys en el Administrador de credenciales, historial en SQLite | toml, serde, rusqlite, keyring, directories, tempfile (guardado atómico) |
 | `tikray` | Interfaz en Slint, ventanas, bandeja, raíz de composición, actualizaciones, logging | slint, slint-build, tokio (runtime), velopack, tracing, anyhow |
 
@@ -224,7 +224,7 @@ Los valores llegan al proveedor como `SettingsValues` (clave → `SettingValue`)
 ## Flujo: traducir el texto seleccionado
 
 1. `tikray-platform-windows` detecta el atajo y envía un evento a la app.
-2. La app pide el texto seleccionado: primero por UI Automation y, si falla, simulando Ctrl+C y restaurando el portapapeles.
+2. La app pide el texto seleccionado: primero por UI Automation y, si falla, simulando Ctrl+C y restaurando el portapapeles. En una terminal no se envía Ctrl+C (interrumpiría el programa) y las apps de terminal dibujan su propia selección, que UI Automation no ve. Allí se usa el texto del portapapeles si cambió en los últimos 30 s (las apps de terminal copian al seleccionar y lo avisan); la ventana indica hace cuántos segundos se copió. Un escucha de cambios del portapapeles (`clipboard_watch`, hilo propio con una ventana solo de mensajes) guarda el instante del último cambio, nunca el contenido. Lo que tikray misma escribe en el portapapeles (restaurarlo, copiar) no cuenta como reciente.
 3. La app muestra la ventana principal junto al cursor y arma un `TranslateRequest`.
 4. El orquestador lanza cada proveedor activo en su propia tarea de tokio, todas con el mismo `CancellationToken`.
 5. El orquestador emite un `TranslateEvent` por proveedor al empezar y al terminar; los proveedores con streaming suman un `Delta` por cada fragmento que llega.

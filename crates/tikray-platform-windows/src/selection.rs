@@ -2,7 +2,8 @@
 //!
 //! Primero se pregunta por UI Automation (la API de accesibilidad): no toca el portapapeles ni
 //! envía teclas. Si la app no la implementa o no informa selección, se envía Ctrl+C y se restaura
-//! el portapapeles. Las funciones bloquean (UI Automation habla con otro proceso): llamarlas fuera
+//! el portapapeles. En una terminal no se envía Ctrl+C (interrumpiría el programa): se usa el texto
+//! del portapapeles si cambió hace poco (ver `clipboard_watch`). Las funciones bloquean (UI Automation habla con otro proceso): llamarlas fuera
 //! del hilo de la UI.
 #![allow(unsafe_code)]
 
@@ -31,12 +32,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Interface, PWSTR, w};
 
-use crate::clipboard;
+use crate::{clipboard, clipboard_watch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     UiAutomation,
     Clipboard,
+    /// Terminal sin selección visible: se tomó el texto que el portapapeles recibió hace `age`.
+    RecentClipboard {
+        age: Duration,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -73,13 +78,19 @@ impl From<windows::core::Error> for SelectionError {
     }
 }
 
-/// Lee la selección con UI Automation y, si no hay resultado, con Ctrl+C. `Ok(None)`: no hay
-/// texto seleccionado.
+/// Lee la selección con UI Automation y, si no hay resultado, con Ctrl+C; en una terminal, con el
+/// portapapeles si cambió hace poco. `Ok(None)`: no hay texto seleccionado.
 pub fn read() -> Result<Option<Selection>, SelectionError> {
     if let Ok(Some(text)) = read_with_ui_automation() {
         return Ok(Some(Selection {
             text,
             method: Method::UiAutomation,
+        }));
+    }
+    if foreground_is_terminal() {
+        return Ok(read_recent_clipboard()?.map(|(text, age)| Selection {
+            text,
+            method: Method::RecentClipboard { age },
         }));
     }
     Ok(read_with_clipboard()?.map(|text| Selection {
@@ -162,6 +173,25 @@ pub fn read_with_clipboard() -> Result<Option<String>, SelectionError> {
     finish_read(text, restored)
 }
 
+/// Texto del portapapeles y hace cuánto se copió, si fue dentro de la ventana de
+/// `clipboard_watch` y no lo dejó tikray ni lo marcó su dueña como secreto (gestores de
+/// contraseñas). No toca el contenido ni envía teclas: es el respaldo para terminales.
+pub fn read_recent_clipboard() -> Result<Option<(String, Duration)>, SelectionError> {
+    // Mismo candado que Ctrl+C: durante esa lectura el portapapeles tiene la selección de otra app.
+    let _only_one = CLIPBOARD_READ
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let Some(age) = clipboard_watch::recent_change() else {
+        return Ok(None);
+    };
+    if clipboard::is_excluded_from_history() {
+        return Ok(None);
+    }
+    Ok(clipboard::read_text()?
+        .and_then(non_empty)
+        .map(|text| (text, age)))
+}
+
 /// Une la lectura con el resultado de restaurar el portapapeles. Si restaurar falla, el texto ya
 /// leído se devuelve igual (la traducción no depende de eso) y el fallo se informa por consola sin
 /// el contenido.
@@ -229,7 +259,8 @@ const TERMINAL_EXES: [&str; 5] = [
     "warp.exe",
 ];
 
-fn foreground_is_terminal() -> bool {
+/// Si la ventana con el foco es una terminal.
+pub fn foreground_is_terminal() -> bool {
     // SAFETY: consultas de solo lectura sobre la ventana activa y su proceso. Los búferes son
     // locales y las APIs escriben como máximo su longitud; sin ventana activa (HWND nulo) las
     // llamadas fallan sin efectos, y el handle del proceso se cierra antes de salir.

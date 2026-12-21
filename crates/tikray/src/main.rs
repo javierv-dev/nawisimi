@@ -9,6 +9,7 @@ mod views;
 
 use std::time::Duration;
 
+use tikray_platform_windows::clipboard_watch::ClipboardWatcher;
 use tikray_platform_windows::single_instance::{Acquired, SingleInstance};
 
 /// Nombre del mutex de instancia única. No cambiarlo: dos versiones con nombres distintos no se
@@ -60,6 +61,16 @@ fn main() -> Result<(), slint::PlatformError> {
         .map_err(|error| slint::PlatformError::Other(error.to_string()))?;
     app::init(runtime.handle().clone())
         .map_err(|error| slint::PlatformError::Other(format!("{error:#}")))?;
+
+    // Respaldo de «traducir selección» en terminales (ver `clipboard_watch`). Vive toda la app; si no
+    // arranca, la app sigue sin el respaldo.
+    let _clipboard_watcher = match ClipboardWatcher::start() {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            eprintln!("{error}");
+            None
+        }
+    };
 
     let main_window = views::main_window::MainWindowView::new()?;
     let _tray = tray::create(main_window.clone())?;

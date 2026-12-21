@@ -246,6 +246,21 @@ impl MainWindowView {
         self.show_centered(false);
     }
 
+    /// Abre la ventana sin foco con un texto tomado del portapapeles (terminales) y su traducción.
+    /// El aviso dice hace cuánto se copió, para que el usuario note si no era lo que quería.
+    pub fn show_clipboard_source(self: &Rc<Self>, text: String, age: Duration) {
+        self.ui.set_source_text(text.into());
+        self.refresh_languages();
+        self.translate();
+        // `translate` limpia el aviso. «Sin servicios» importa más que de dónde salió el texto.
+        if self.ui.get_notice() == Notice::None {
+            self.ui
+                .set_clipboard_age(i32::try_from(age.as_secs()).unwrap_or(i32::MAX));
+            self.ui.set_notice(Notice::ClipboardText);
+        }
+        self.show_centered(false);
+    }
+
     /// Abre la ventana sin foco con el texto del OCR en la entrada, traducido. El aviso dice si el
     /// texto quedó en el portapapeles. Sin texto, deja la entrada vacía y muestra `notice`.
     pub fn show_recognized(self: &Rc<Self>, text: Option<String>, copied: bool, notice: Notice) {

@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod capture;
 pub mod clipboard;
+pub mod clipboard_watch;
 pub mod hotkeys;
 pub mod ocr;
 pub mod popup;

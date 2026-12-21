@@ -7,6 +7,11 @@ export enum Notice {
     none,
     // El atajo de traducir selección no encontró texto seleccionado.
     no-selection,
+    // Igual, pero la ventana activa es una terminal: allí no se puede leer la selección (ni enviar
+    // Ctrl+C), así que hay que copiar el texto primero.
+    no-selection-terminal,
+    // El texto salió del portapapeles porque estaba recién copiado (ver `clipboard-age`).
+    clipboard-text,
     // El OCR no reconoció texto en la región.
     no-text-recognized,
     // Windows no tiene idiomas con OCR instalados.
@@ -422,6 +427,8 @@ export component MainWindow inherits Window {
     in-out property <string> source-text;
     in property <[CardData]> cards;
     in property <Notice> notice;
+    // Segundos desde que se copió el texto de `Notice.clipboard-text`.
+    in property <int> clipboard-age;
     // Atajos que no se pudieron registrar; vacío si todos están bien.
     in property <string> shortcut-warning;
     // Mensaje breve bajo la entrada, por ejemplo si falta una voz.
@@ -753,6 +760,8 @@ export component MainWindow inherits Window {
                         shown: root.notice != Notice.none;
                         error: root.notice == Notice.ocr-unavailable || root.notice == Notice.image-too-large || root.notice == Notice.no-provider || root.notice == Notice.ocr-copy-failed;
                         text: root.notice == Notice.no-selection ? @tr("No se encontró texto seleccionado. Escríbelo o pégalo arriba.")
+                            : root.notice == Notice.no-selection-terminal ? @tr("No se encontró texto seleccionado. En la terminal, copia el texto primero y vuelve a pulsar el atajo.")
+                            : root.notice == Notice.clipboard-text ? @tr("Texto tomado del portapapeles (copiado hace {} s).", root.clipboard-age)
                             : root.notice == Notice.no-text-recognized ? @tr("No se reconoció texto en la región.")
                             : root.notice == Notice.ocr-unavailable ? @tr("Windows no tiene idiomas de OCR instalados. Agrega uno en Configuración > Hora e idioma > Idioma.")
                             : root.notice == Notice.image-too-large ? @tr("La región es demasiado grande para el OCR. Elige un área más pequeña.")
