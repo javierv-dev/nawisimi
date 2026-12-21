@@ -38,7 +38,7 @@ pub fn set_caption_dark_mode(raw: isize, dark: bool) -> windows::core::Result<()
     // DWM puede seguir el tema de la barra de tareas, distinto del de las apps. En oscuro los
     // colores explícitos aseguran que el marco coincida, incluso con el sistema en claro.
     let (caption, text) = if dark {
-        (0x001f_1f1f_u32, 0x00f2_f2f2_u32)
+        (DARK_CAPTION, DARK_CAPTION_TEXT)
     } else {
         (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
     };
@@ -52,22 +52,29 @@ pub fn set_caption_dark_mode(raw: isize, dark: bool) -> windows::core::Result<()
             (&raw const immersive).cast(),
             size_of_val(&immersive) as u32,
         )?;
-        DwmSetWindowAttribute(
+        // Los colores de la barra existen desde Windows 11 (build 22000). En Windows 10 fallan y
+        // basta con el modo oscuro de arriba, así que se ignora su error.
+        let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_CAPTION_COLOR,
             (&raw const caption).cast(),
             size_of_val(&caption) as u32,
-        )?;
-        DwmSetWindowAttribute(
+        );
+        let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_TEXT_COLOR,
             (&raw const text).cast(),
             size_of_val(&text) as u32,
-        )?;
+        );
         let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_FRAME);
     }
     Ok(())
 }
+
+/// Fondo y texto de la ventana en oscuro (COLORREF, 0x00BBGGRR). Deben coincidir con
+/// `Theme.window` y `Theme.text` de `crates/tikray/ui/theme.slint`.
+const DARK_CAPTION: u32 = 0x001f_1f1f;
+const DARK_CAPTION_TEXT: u32 = 0x00f2_f2f2;
 
 #[cfg(test)]
 mod tests {

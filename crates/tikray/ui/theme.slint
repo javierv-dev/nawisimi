@@ -75,12 +75,9 @@ export component ButtonSurface inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => {
-            if (root.tab-stop) {
-                root.focus-control();
-            }
-            root.clicked();
-        }
+        // Un clic no toma el foco: la entrada de texto debe seguir recibiendo lo que se escribe.
+        // El anillo de foco queda para la navegación con teclado.
+        clicked => { root.clicked(); }
     }
     keys := FocusScope {
         enabled: root.enabled;
