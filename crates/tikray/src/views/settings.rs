@@ -685,7 +685,9 @@ fn present(provider_id: Option<&str>) {
         if slot.is_none() {
             match SettingsView::new() {
                 Ok(view) => *slot = Some(view),
-                Err(error) => eprintln!("no se pudo crear la ventana de configuración: {error}"),
+                Err(error) => {
+                    tracing::error!("no se pudo crear la ventana de configuración: {error}")
+                }
             }
         }
         slot.clone()
@@ -864,7 +866,7 @@ impl SettingsView {
             .global::<crate::ui::Theme>()
             .set_dark(super::is_dark());
         if let Err(error) = show_and_focus(&self.ui) {
-            eprintln!("no se pudo mostrar la configuración: {error}");
+            tracing::error!("no se pudo mostrar la configuración: {error}");
         }
     }
 

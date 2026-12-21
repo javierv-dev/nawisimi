@@ -20,7 +20,7 @@ pub fn open() {
         if slot.is_none() {
             match create() {
                 Ok(window) => *slot = Some(Rc::new(window)),
-                Err(error) => eprintln!("no se pudo crear la ventana «Acerca de»: {error}"),
+                Err(error) => tracing::error!("no se pudo crear la ventana «Acerca de»: {error}"),
             }
         }
         slot.clone()
@@ -30,7 +30,7 @@ pub fn open() {
         .global::<crate::ui::Theme>()
         .set_dark(super::is_dark());
     if let Err(error) = super::settings::show_and_focus(&*window) {
-        eprintln!("no se pudo mostrar «Acerca de»: {error}");
+        tracing::error!("no se pudo mostrar «Acerca de»: {error}");
     }
 }
 

@@ -69,20 +69,24 @@ impl AppCore {
         let loaded = config::load_with_warnings(&config_path).unwrap_or_else(|error| {
             // Un config.toml roto no impide abrir la app: se usa el de por defecto y el archivo
             // queda como está hasta que el usuario guarde la configuración.
-            eprintln!("[config] {error}; se usan los valores por defecto");
+            tracing::warn!("configuración ilegible ({error}); se usan los valores por defecto");
             config::LoadedConfig {
                 config: AppConfig::default(),
                 warnings: Vec::new(),
             }
         });
         for warning in &loaded.warnings {
-            eprintln!("[config] {warning}");
+            tracing::warn!("configuración: {warning}");
         }
 
         let history = tikray_storage::history::default_path()
             .and_then(History::open)
             .map(Arc::new)
-            .map_err(|error| eprintln!("[historial] {error}; la app sigue sin historial"))
+            .map_err(|error| {
+                tracing::error!(
+                    "no se pudo abrir el historial ({error}); la app sigue sin historial"
+                )
+            })
             .ok();
 
         let secrets: Arc<dyn SecretStore> = Arc::new(CredentialManager::new());
@@ -265,7 +269,10 @@ impl AppCore {
             if let Err(error) = &result
                 && is_current()
             {
-                eprintln!("[voz] {error}; se prueba con la voz de Windows");
+                tracing::warn!(
+                    kind = error_kind(error),
+                    "falló la voz configurada; se prueba con la voz de Windows"
+                );
                 let fallback = (registry::WINDOWS_SPEECH.build)(&SettingsValues::default());
                 if let Ok(fallback) = fallback {
                     result = fallback.synthesize(&text, lang).await;
@@ -277,6 +284,9 @@ impl AppCore {
                 (*current == generation).then(|| result.and_then(|speech| audio.play(&speech)))
             };
             if let Some(outcome) = outcome {
+                if let Err(error) = &outcome {
+                    tracing::warn!(kind = error_kind(error), "no se pudo leer en voz alta");
+                }
                 on_done(outcome.map_err(|error| error.to_string()));
             }
         });
@@ -312,13 +322,30 @@ impl AppCore {
         };
         self.runtime.spawn_blocking(move || {
             if let Err(error) = history.add(&entry) {
-                eprintln!("[historial] {error}");
+                tracing::error!("no se pudo guardar en el historial: {error}");
             }
         });
     }
 
     pub fn history(&self) -> Option<Arc<History>> {
         self.history.clone()
+    }
+}
+
+/// Categoría del error para los logs: sin el mensaje, que podría traer la URL (con el texto del
+/// usuario), valores de configuración o datos del servicio.
+pub fn error_kind(error: &ProviderError) -> &'static str {
+    match error {
+        ProviderError::Config(_) => "configuración",
+        ProviderError::Network(_) => "red",
+        ProviderError::Auth => "autenticación",
+        ProviderError::RateLimited => "límite de uso",
+        ProviderError::Api { .. } => "respuesta de error",
+        ProviderError::InvalidResponse(_) => "respuesta inválida",
+        ProviderError::UnsupportedLang(_) => "idioma no admitido",
+        ProviderError::NotInstalled { .. } => "componente faltante",
+        ProviderError::ImageTooLarge { .. } => "imagen grande",
+        ProviderError::System(_) => "sistema",
     }
 }
 
@@ -332,7 +359,7 @@ fn build_translators(
     let mut broken = Vec::new();
     for id in &config.enabled_providers {
         let Some(descriptor) = registry::find_translate(id) else {
-            eprintln!("[proveedores] «{id}» no está en este binario; se ignora");
+            tracing::warn!(provider = %id, "el proveedor no está en este binario; se ignora");
             continue;
         };
         let built = load_values(&descriptor.settings_schema, id, config, secrets)
@@ -340,7 +367,7 @@ fn build_translators(
         match built {
             Ok(provider) => providers.push(provider),
             Err(error) => {
-                eprintln!("[proveedores] {id}: {error}");
+                tracing::warn!(provider = %id, kind = error_kind(&error), "no se pudo crear el proveedor");
                 broken.push(BrokenProvider {
                     id: id.clone(),
                     display_name: descriptor.display_name.to_owned(),
@@ -368,7 +395,13 @@ fn build_tts(config: &AppConfig, secrets: &dyn SecretStore) -> Option<Arc<dyn Tt
     let descriptor = registry::find_tts(&config.tts_provider).unwrap_or(registry::WINDOWS_SPEECH);
     load_values(&descriptor.settings_schema, descriptor.id, config, secrets)
         .and_then(|values| (descriptor.build)(&values))
-        .map_err(|error| eprintln!("[voz] {}: {error}", descriptor.id))
+        .map_err(|error| {
+            tracing::warn!(
+                provider = descriptor.id,
+                kind = error_kind(&error),
+                "no se pudo crear la voz"
+            );
+        })
         .ok()
 }
 

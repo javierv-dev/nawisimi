@@ -110,10 +110,10 @@ fn apply() -> Unregistered {
     }
 
     for failure in &failures {
-        eprintln!("{failure}");
+        tracing::warn!("{failure}");
     }
     if let Some(error) = &listener_error {
-        eprintln!("{error}");
+        tracing::warn!("{error}");
     }
     let warning = warning_text(&failures, listener_error.is_some());
     VIEWS.with(|cell| {
@@ -238,12 +238,12 @@ pub fn recognize_region(region: Capture) {
                 let text = found.text();
                 let chars = text.chars().count();
                 let lang = found.lang.map_or("?", |lang| lang.code());
-                eprintln!("[ocr] {lang}, {width}x{height}, {ms:.1} ms, {chars} caracteres");
+                tracing::info!(lang, width, height, ms, chars, "OCR terminado");
                 let text = Some(text).filter(|text| !text.trim().is_empty());
                 (text, Notice::NoTextRecognized)
             }
             Err(error) => {
-                eprintln!("[ocr] {error}");
+                tracing::warn!(kind = app::error_kind(&error), "OCR fallido");
                 let notice = match error {
                     ProviderError::NotInstalled {
                         component: Component::OcrLanguage,
@@ -262,7 +262,7 @@ pub fn recognize_region(region: Capture) {
             let result = tokio::task::spawn_blocking(move || clipboard::write_text(&text)).await;
             copied = matches!(result, Ok(Ok(())));
             if !copied {
-                eprintln!("[ocr] no se pudo copiar el texto al portapapeles");
+                tracing::warn!("no se pudo copiar el texto reconocido al portapapeles");
             }
         }
 
@@ -299,18 +299,18 @@ fn read_selection() -> Found {
     match result {
         Ok(Some((text, method))) => {
             let chars = text.chars().count();
-            eprintln!("[selección] {method:?}, {ms:.1} ms, {chars} caracteres");
+            tracing::info!(?method, ms, chars, "selección leída");
             match method {
                 Method::RecentClipboard { age } => Found::RecentClipboard { text, age },
                 _ => Found::Text(text),
             }
         }
         Ok(None) => {
-            eprintln!("[selección] sin texto, {ms:.1} ms");
+            tracing::info!(ms, "selección sin texto");
             Found::Nothing(no_text_notice())
         }
         Err(error) => {
-            eprintln!("[selección] {error}");
+            tracing::warn!("no se pudo leer la selección: {error}");
             Found::Nothing(no_text_notice())
         }
     }

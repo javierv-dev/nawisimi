@@ -22,6 +22,10 @@ rusqlite = "0.44"
 tempfile = "3"
 tokio-tungstenite = "0.30"
 toml = "1"
+# Logs: `tracing` emite, `tracing-subscriber` filtra y da formato, `tracing-appender` rota los archivos.
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = "1"
 futures-util = "0.3"
 # `socks`: el proxy global admite socks5:// (ver views/settings.rs).

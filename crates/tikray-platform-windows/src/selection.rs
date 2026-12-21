@@ -209,17 +209,14 @@ fn plausible_selection(text: &str) -> bool {
 }
 
 /// Une la lectura con el resultado de restaurar el portapapeles. Si restaurar falla, el texto ya
-/// leído se devuelve igual (la traducción no depende de eso) y el fallo se informa por consola sin
+/// leído se devuelve igual (la traducción no depende de eso) y el fallo se registra sin
 /// el contenido.
 fn finish_read(
     text: Result<Option<String>, windows::core::Error>,
     restored: Result<(), windows::core::Error>,
 ) -> Result<Option<String>, SelectionError> {
     if let Err(error) = restored {
-        eprintln!(
-            "[selección] no se pudo restaurar el portapapeles: {}",
-            error.message()
-        );
+        tracing::warn!("no se pudo restaurar el portapapeles: {}", error.message());
     }
     Ok(text?.and_then(non_empty))
 }

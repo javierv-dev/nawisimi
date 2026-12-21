@@ -34,7 +34,7 @@ pub fn open() {
         if slot.is_none() {
             match HistoryView::new() {
                 Ok(view) => *slot = Some(view),
-                Err(error) => eprintln!("no se pudo crear la ventana del historial: {error}"),
+                Err(error) => tracing::error!("no se pudo crear la ventana del historial: {error}"),
             }
         }
         slot.clone()
@@ -104,7 +104,7 @@ impl HistoryView {
             .global::<crate::ui::Theme>()
             .set_dark(super::is_dark());
         if let Err(error) = super::settings::show_and_focus(&self.ui) {
-            eprintln!("no se pudo mostrar el historial: {error}");
+            tracing::error!("no se pudo mostrar el historial: {error}");
         }
     }
 

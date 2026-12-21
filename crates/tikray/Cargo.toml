@@ -21,6 +21,10 @@ tikray-providers-unofficial = { workspace = true, optional = true }
 tikray-platform-windows.workspace = true
 tikray-storage.workspace = true
 anyhow.workspace = true
+directories.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
 # Para validar en Configuración los campos JSON antes de guardarlos.
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

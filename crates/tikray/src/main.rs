@@ -3,6 +3,7 @@
 
 mod app;
 mod hotkeys;
+mod logging;
 mod registry;
 mod tray;
 mod views;
@@ -25,13 +26,21 @@ mod ui {
 use ui::{CaptureOverlay, MainWindow, Notice, TrayIcon};
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Lo primero, para que cualquier fallo de arranque quede en el log. El guardián vive hasta
+    // salir: al soltarse vuelca a disco los últimos mensajes.
+    let _log_guard = logging::init();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "tikray arrancó");
+
     // Antes que cualquier otra cosa: una segunda copia no debe ni abrir la ventana. Si la
     // comprobación falla, es mejor arrancar (con riesgo de duplicado) que no abrir la app.
     let mut single_instance = match SingleInstance::acquire(INSTANCE_NAME) {
         Ok(Acquired::First(instance)) => Some(instance),
-        Ok(Acquired::AlreadyRunning) => return Ok(()),
+        Ok(Acquired::AlreadyRunning) => {
+            tracing::info!("ya hay otra copia en ejecución; esta termina");
+            return Ok(());
+        }
         Err(error) => {
-            eprintln!("{error}");
+            tracing::warn!("no se pudo comprobar si ya hay otra copia: {error}");
             None
         }
     };
@@ -67,7 +76,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let _clipboard_watcher = match ClipboardWatcher::start() {
         Ok(watcher) => Some(watcher),
         Err(error) => {
-            eprintln!("{error}");
+            tracing::warn!("no se pudo iniciar el respaldo del portapapeles: {error}");
             None
         }
     };
@@ -85,14 +94,16 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(instance) = single_instance.as_mut()
         && let Err(error) = instance.on_activate(hotkeys::open_main_window)
     {
-        eprintln!("{error}");
+        tracing::warn!("no se pudo registrar la activación desde otra copia: {error}");
     }
 
     if let Some(delay) = probe_delay() {
         main_window.run_focus_probe(delay);
     }
 
-    slint::run_event_loop_until_quit()
+    let result = slint::run_event_loop_until_quit();
+    tracing::info!("tikray salió");
+    result
 }
 
 /// `--focus-probe <segundos>`: prueba automática del foco (ver `MainWindowView::run_focus_probe`).

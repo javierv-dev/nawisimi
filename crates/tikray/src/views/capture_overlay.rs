@@ -54,7 +54,7 @@ impl CaptureOverlayView {
         let image = match capture::capture_rect(monitor.bounds) {
             Ok(image) => image,
             Err(error) => {
-                eprintln!("no se pudo capturar la pantalla: {error}");
+                tracing::error!("no se pudo capturar la pantalla: {error}");
                 return;
             }
         };
@@ -82,7 +82,7 @@ impl CaptureOverlayView {
             return;
         }
         if let Err(error) = self.ui.show() {
-            eprintln!("no se pudo mostrar la capa de captura: {error}");
+            tracing::error!("no se pudo mostrar la capa de captura: {error}");
             return;
         }
         // El HWND existe recién en la siguiente vuelta del event loop (como en MainWindowView).

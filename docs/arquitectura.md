@@ -254,13 +254,16 @@ Hay un solo proxy, global: `AppConfig.proxy`. La app lo pasa a cada proveedor de
 | Configuración, sin secretos | `%APPDATA%\tikray\config.toml` |
 | API keys | Administrador de credenciales de Windows |
 | Historial | `%APPDATA%\tikray\history.sqlite3` |
-| Logs | `%LOCALAPPDATA%\tikray\logs\` (un archivo por día) |
+| Logs | `%LOCALAPPDATA%\tikray\logs\` (un archivo por día, `tikray.AAAA-MM-DD.log`, se conservan 7) |
 
 ## Errores y logging
 
 - Los crates de biblioteca definen errores tipados con `thiserror`. Por ejemplo, `ProviderError` distingue red, autenticación, límite de uso, idioma no soportado y respuesta inválida, para que la interfaz muestre un mensaje útil.
 - El binario usa `anyhow` para errores de arranque y composición.
 - El logging usa `tracing`, con `tracing-appender` para escribir a archivo.
+- `logging::init()` (en `crates/tikray/src/logging.rs`) se llama al inicio de `main`. Escribe con un writer no bloqueante y rotación diaria (la fecha del archivo es UTC); `main` conserva el guardián hasta salir. Si no puede crear la carpeta, la app sigue sin logs. En compilaciones debug también escribe a stderr.
+- Nivel por defecto: `info` para los crates `tikray*` y `warn` para el resto (`hyper`, `reqwest`, `rustls`, `h2`, `tungstenite`). La variable de entorno `TIKRAY_LOG` (formato `EnvFilter`, por ejemplo `TIKRAY_LOG=warn,tikray=debug`) reemplaza ese filtro.
+- Privacidad: ningún log lleva texto del usuario (seleccionado, reconocido, traducido o del portapapeles), valores de configuración de proveedores, API keys ni URLs con consulta. Solo categorías, ids de proveedor, longitudes, duraciones y códigos de estado. Los errores de proveedores se registran por categoría (`app::error_kind`), no con su mensaje.
 - Las API keys y los encabezados de autenticación se redactan antes de registrar cualquier petición. A STranslate se le reportó una API key escrita en texto plano en sus logs; aquí se evita desde el diseño.
 
 ## Pruebas

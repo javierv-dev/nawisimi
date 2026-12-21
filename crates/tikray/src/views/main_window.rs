@@ -212,14 +212,14 @@ impl MainWindowView {
         // Primera vez: Slint crea la ventana sin activarla (with_active(false) en main.rs). El HWND
         // existe recién en la siguiente vuelta del event loop.
         if let Err(error) = self.ui.show() {
-            eprintln!("no se pudo mostrar la ventana: {error}");
+            tracing::error!("no se pudo mostrar la ventana principal: {error}");
             return;
         }
         let weak = Rc::downgrade(self);
         Timer::single_shot(Duration::ZERO, move || {
             with_view(&weak, |view| {
                 let Some(hwnd) = super::read_hwnd(view.ui.window()) else {
-                    eprintln!("Slint no entregó el HWND de la ventana");
+                    tracing::error!("Slint no entregó el HWND de la ventana principal");
                     return;
                 };
                 view.hwnd.set(Some(hwnd));
@@ -473,7 +473,7 @@ impl MainWindowView {
 
     fn set_target(self: &Rc<Self>, lang: Lang) {
         if let Err(error) = app::core().update_config(|config| config.target_lang = lang) {
-            eprintln!("[config] {error:#}");
+            tracing::error!("no se pudo guardar el idioma de destino: {error:#}");
             self.ui
                 .set_status_text("No se pudo guardar el idioma de destino.".into());
         }
@@ -675,10 +675,11 @@ impl MainWindowView {
                 let elapsed = card.started.elapsed();
                 let text = text.trim().to_owned();
                 // Solo tamaños y tiempos: los logs no guardan lo que el usuario traduce.
-                eprintln!(
-                    "[traducción] {provider}: {} caracteres en {:.0} ms",
-                    text.chars().count(),
-                    elapsed.as_secs_f64() * 1000.0
+                tracing::info!(
+                    provider,
+                    chars = text.chars().count(),
+                    ms = elapsed.as_millis(),
+                    "traducción terminada"
                 );
                 card.outcome = Some(Ok(text.clone()));
                 drop(state);
@@ -690,7 +691,11 @@ impl MainWindowView {
                 self.record_if_finished();
             }
             TranslateEvent::Failed(error) => {
-                eprintln!("[traducción] {provider}: falló ({})", error_kind(&error));
+                tracing::warn!(
+                    provider,
+                    kind = app::error_kind(&error),
+                    "traducción fallida"
+                );
                 let message = friendly_error(&error);
                 card.outcome = Some(Err(message.clone()));
                 drop(state);
@@ -862,7 +867,7 @@ impl MainWindowView {
 
     fn copied(self: &Rc<Self>, target: CopyTarget, result: Result<(), String>) {
         if let Err(message) = result {
-            eprintln!("[portapapeles] {message}");
+            tracing::warn!("no se pudo copiar al portapapeles: {message}");
             self.ui
                 .set_status_text("No se pudo copiar al portapapeles.".into());
             return;
@@ -985,7 +990,9 @@ impl MainWindowView {
             }
             Err(message) => {
                 self.finish_speaking();
-                eprintln!("[voz] {message}");
+                // `message` es el texto para el usuario y puede traer datos del servicio: el motivo
+                // (solo su categoría) ya lo registró `AppCore::speak`.
+                tracing::debug!("la lectura en voz alta terminó con error");
                 self.ui.set_status_text(message.into());
             }
         }
@@ -1091,7 +1098,7 @@ fn report(mode: &str, previous: isize, view: &MainWindowView) {
     } else {
         "otra ventana"
     };
-    println!("[{mode}] ventana activa: {owner}");
+    tracing::info!(mode, owner, "ventana activa");
 }
 
 /// Pasa un evento de un servicio (que llega en un hilo de tokio) al hilo de la UI.
@@ -1231,23 +1238,6 @@ fn detect_for_ui(text: &str) -> Option<Lang> {
 /// «0,6 s»: la coma decimal es la de nuestros usuarios.
 fn format_seconds(elapsed: Duration) -> String {
     format!("{:.1} s", elapsed.as_secs_f64()).replace('.', ",")
-}
-
-/// Categoría del error para los logs: sin el mensaje, que podría traer la URL (con el texto del
-/// usuario) o datos del servicio.
-fn error_kind(error: &ProviderError) -> &'static str {
-    match error {
-        ProviderError::Config(_) => "configuración",
-        ProviderError::Network(_) => "red",
-        ProviderError::Auth => "autenticación",
-        ProviderError::RateLimited => "límite de uso",
-        ProviderError::Api { .. } => "respuesta de error",
-        ProviderError::InvalidResponse(_) => "respuesta inválida",
-        ProviderError::UnsupportedLang(_) => "idioma no admitido",
-        ProviderError::NotInstalled { .. } => "componente faltante",
-        ProviderError::ImageTooLarge { .. } => "imagen grande",
-        ProviderError::System(_) => "sistema",
-    }
 }
 
 /// Mensaje para la tarjeta: dice qué hacer, sin detalles técnicos que el usuario no pueda usar.

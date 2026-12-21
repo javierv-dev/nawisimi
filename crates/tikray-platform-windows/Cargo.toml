@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 tikray-core.workspace = true
+tracing.workspace = true
 # `rt`: spawn_blocking para esperar las APIs async de WinRT fuera de los hilos de la UI y de tokio.
 tokio = { workspace = true, features = ["rt"] }
 windows = { workspace = true, features = [
