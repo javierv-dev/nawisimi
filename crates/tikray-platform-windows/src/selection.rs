@@ -187,9 +187,25 @@ pub fn read_recent_clipboard() -> Result<Option<(String, Duration)>, SelectionEr
     if clipboard::is_excluded_from_history() {
         return Ok(None);
     }
-    Ok(clipboard::read_text()?
+    let before = clipboard::sequence_number();
+    let text = clipboard::read_text()?;
+    // Si cambió mientras se leía (por ejemplo, tikray copiando el OCR), no se sabe de quién es.
+    if clipboard::sequence_number() != before {
+        return Ok(None);
+    }
+    Ok(text
         .and_then(non_empty)
+        .filter(|text| plausible_selection(text))
         .map(|text| (text, age)))
+}
+
+/// Tope de lo que se toma del portapapeles sin que el usuario lo haya visto: se envía a un
+/// servicio externo apenas se pulsa el atajo. Una selección en la terminal rara vez pasa de esto;
+/// un contenido mayor probablemente se copió para otra cosa.
+const MAX_RECENT_CHARS: usize = 20_000;
+
+fn plausible_selection(text: &str) -> bool {
+    text.chars().nth(MAX_RECENT_CHARS).is_none()
 }
 
 /// Une la lectura con el resultado de restaurar el portapapeles. Si restaurar falla, el texto ya
@@ -414,5 +430,15 @@ mod tests {
         assert_eq!(finish_read(Ok(Some(" \n".into())), Ok(())).unwrap(), None);
         assert_eq!(finish_read(Ok(None), Err(failure())).unwrap(), None);
         assert!(finish_read(Err(failure()), Ok(())).is_err());
+    }
+
+    #[test]
+    fn huge_clipboard_text_is_not_a_selection() {
+        assert!(super::plausible_selection(
+            &"a".repeat(super::MAX_RECENT_CHARS)
+        ));
+        assert!(!super::plausible_selection(
+            &"a".repeat(super::MAX_RECENT_CHARS + 1)
+        ));
     }
 }

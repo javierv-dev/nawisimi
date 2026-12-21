@@ -44,14 +44,48 @@ pub fn own_sequence() -> u32 {
     OWN_SEQUENCE.load(Ordering::Relaxed)
 }
 
-/// Si el contenido actual pide no entrar al historial ni a la nube (`ExcludeClipboardContentFromMonitorProcessing`):
-/// lo marcan los gestores de contraseñas al copiar una clave.
+/// Si el contenido actual pide quedar fuera del historial o de la nube: lo marcan los gestores de
+/// contraseñas al copiar una clave. Windows documenta tres formas: el formato
+/// `ExcludeClipboardContentFromMonitorProcessing` (basta con que exista) y los formatos
+/// `CanIncludeInClipboardHistory` y `CanUploadToCloudClipboard` con un DWORD en 0. Si no se puede
+/// abrir el portapapeles para leer esos DWORD, se trata como excluido: es más seguro no usarlo.
 pub fn is_excluded_from_history() -> bool {
     // SAFETY: consulta sin efectos; el formato se registra (o ya existía) por nombre.
-    unsafe {
-        let exclude = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
-        exclude != 0 && IsClipboardFormatAvailable(exclude).is_ok()
+    let exclude =
+        unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+    // SAFETY: igual que arriba.
+    if exclude != 0 && unsafe { IsClipboardFormatAvailable(exclude) }.is_ok() {
+        return true;
     }
+    let Ok(_open) = OpenGuard::open(None) else {
+        return true;
+    };
+    [
+        w!("CanIncludeInClipboardHistory"),
+        w!("CanUploadToCloudClipboard"),
+    ]
+    .into_iter()
+    .any(|name| {
+        // SAFETY: el portapapeles está abierto por `_open`; el handle se lee solo mientras
+        // sigue abierto.
+        unsafe {
+            let format = RegisterClipboardFormatW(name);
+            if format == 0 {
+                return false;
+            }
+            let Ok(handle) = GetClipboardData(format) else {
+                return false;
+            };
+            read_global(HGLOBAL(handle.0), |size| size >= 4).is_some_and(|bytes| denies(&bytes))
+        }
+    })
+}
+
+/// Un DWORD en 0 al comienzo de los datos dice "no permitir".
+fn denies(bytes: &[u8]) -> bool {
+    bytes
+        .first_chunk::<4>()
+        .is_some_and(|dword| u32::from_le_bytes(*dword) == 0)
 }
 
 /// Tope de un formato. Los datos más grandes no se respaldan.
@@ -107,9 +141,11 @@ impl Snapshot {
     /// Deja el portapapeles como estaba al tomar la copia. `owner` debe ser una ventana: si el
     /// portapapeles se abre sin dueño, Windows rechaza `SetClipboardData`.
     pub fn restore(&self, owner: HWND) -> Result<(), windows::core::Error> {
-        let _open = OpenGuard::open_for_write(owner)?;
-        // SAFETY: el portapapeles está abierto por `_open` con un dueño.
+        let mut open = OpenGuard::open_for_write(owner)?;
+        // SAFETY: el portapapeles está abierto por `open` con un dueño.
         unsafe { EmptyClipboard()? };
+        // Desde aquí el contenido es de tikray, aunque algún formato falle.
+        open.mark_own = true;
         // Si el portapapeles estaba vacío, así debe quedar: ni formatos ni marcador.
         if self.formats.is_empty() {
             return Ok(());
@@ -172,12 +208,13 @@ pub fn write_text(text: &str) -> Result<(), windows::core::Error> {
     // SetClipboardData exige que el portapapeles tenga dueño; esta ventana solo existe durante
     // la llamada.
     let owner = OwnerWindow::create()?;
-    let _open = OpenGuard::open_for_write(owner.0)?;
-    // SAFETY: el portapapeles está abierto por `_open` con un dueño.
-    unsafe {
-        EmptyClipboard()?;
-        set_global(u32::from(CF_UNICODETEXT.0), &bytes)
-    }
+    let mut open = OpenGuard::open_for_write(owner.0)?;
+    // SAFETY: el portapapeles está abierto por `open` con un dueño.
+    unsafe { EmptyClipboard()? };
+    // Vaciado: desde aquí el contenido es de tikray, aunque escribir falle.
+    open.mark_own = true;
+    // SAFETY: sigue abierto con dueño.
+    unsafe { set_global(u32::from(CF_UNICODETEXT.0), &bytes) }
 }
 
 /// Cambia cada `\n` suelto por `\r\n`; los `\r\n` que ya estaban quedan igual.
@@ -238,7 +275,8 @@ impl Drop for OwnerWindow {
 
 /// Cierra el portapapeles al salir del alcance.
 struct OpenGuard {
-    /// Al cerrar, anota el número de secuencia como propio (ver `OWN_SEQUENCE`).
+    /// Al cerrar, anota el número de secuencia como propio (ver `OWN_SEQUENCE`). Quien escribe lo
+    /// pone en `true` solo después de vaciar con éxito: si no, el contenido sigue siendo de otro.
     mark_own: bool,
 }
 
@@ -248,9 +286,9 @@ impl OpenGuard {
         Self::open_with(owner, false)
     }
 
-    /// Para escribir: al cerrar queda anotado que el contenido es de tikray.
+    /// Para escribir, con dueño. `mark_own` lo pone quien escribe.
     fn open_for_write(owner: HWND) -> Result<Self, windows::core::Error> {
-        Self::open_with(Some(owner), true)
+        Self::open_with(Some(owner), false)
     }
 
     /// Otra app puede tenerlo abierto un instante (por ejemplo, mientras copia): se reintenta.
@@ -394,6 +432,9 @@ mod tests {
     fn size_limits_apply_per_format_and_in_total() {
         assert!(fits(0, 0));
         assert!(fits(MAX_FORMAT_BYTES, 0));
+        assert!(denies(&[0, 0, 0, 0]));
+        assert!(!denies(&[1, 0, 0, 0]));
+        assert!(!denies(&[0, 0]));
         assert!(!fits(MAX_FORMAT_BYTES + 1, 0));
         // Dos formatos de 32 MB llenan el total: un tercero, aunque sea chico, ya no entra.
         assert!(fits(MAX_FORMAT_BYTES, MAX_FORMAT_BYTES));
