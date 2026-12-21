@@ -151,7 +151,8 @@ fn fits(kind: &FieldKind, value: &SettingValue) -> bool {
             FieldKind::Text { .. }
             | FieldKind::Url { .. }
             | FieldKind::Secret
-            | FieldKind::Template { .. },
+            | FieldKind::Template { .. }
+            | FieldKind::Json { .. },
             SettingValue::Text(_),
         )
         | (FieldKind::Toggle { .. }, SettingValue::Toggle(_)) => true,

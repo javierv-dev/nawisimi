@@ -21,6 +21,8 @@ tikray-providers-unofficial = { workspace = true, optional = true }
 tikray-platform-windows.workspace = true
 tikray-storage.workspace = true
 anyhow.workspace = true
+# Para validar en Configuración los campos JSON antes de guardarlos.
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 # raw-window-handle-06: para obtener el HWND. unstable-winit-030: para crear la ventana sin activarla.
 slint = { workspace = true, features = ["raw-window-handle-06", "unstable-winit-030"] }

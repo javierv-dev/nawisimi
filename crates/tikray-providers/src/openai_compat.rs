@@ -77,7 +77,59 @@ fn schema() -> SettingsSchema {
                 },
                 required: false,
             },
+            // Cada servicio controla el razonamiento con un parámetro distinto y algunos (OpenAI)
+            // rechazan los que no conocen: por eso es un JSON libre y no un interruptor.
+            SettingsField {
+                key: "extra_body",
+                label: "Extra parameters (JSON added to the request; model, messages, stream, n and tools \
+                        are ignored)",
+                kind: FieldKind::Json {
+                    placeholder: EXTRA_BODY_EXAMPLES.into(),
+                },
+                required: false,
+            },
         ],
+    }
+}
+
+/// Cómo se apaga el razonamiento en los servicios más comunes. Se ve en gris en el campo vacío.
+const EXTRA_BODY_EXAMPLES: &str = "DeepSeek:   {\"thinking\": {\"type\": \"disabled\"}}\n\
+Qwen:       {\"enable_thinking\": false}\n\
+OpenAI:     {\"reasoning_effort\": \"minimal\"}\n\
+OpenRouter: {\"reasoning\": {\"enabled\": false}}";
+
+/// Campos que un `extra_body` no puede poner: los que arma tikray y los que cambian la forma de
+/// la respuesta (`n` pide varias respuestas que se mezclarían; con herramientas no llega texto).
+/// Se comparan sin distinguir mayúsculas: algunos servidores tampoco lo hacen.
+const RESERVED_BODY_KEYS: [&str; 7] = [
+    "model",
+    "messages",
+    "stream",
+    "n",
+    "tools",
+    "tool_choice",
+    "functions",
+];
+
+fn is_reserved(key: &str) -> bool {
+    RESERVED_BODY_KEYS
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(key))
+}
+
+/// Lee el JSON de parámetros extra: debe ser un objeto.
+fn parse_extra_body(
+    text: Option<&str>,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, ProviderError> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    // El mensaje de serde no se muestra: podría citar parte del texto.
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::Object(map)) => Ok(Some(map)),
+        _ => Err(ProviderError::Config(
+            "«Parámetros adicionales» no es un objeto JSON válido".into(),
+        )),
     }
 }
 
@@ -113,6 +165,7 @@ fn build(values: &SettingsValues) -> Result<Arc<dyn TranslateProvider>, Provider
         temperature: parse_temperature(values.text("temperature"))?,
         system_prompt: values.text("system_prompt").map(Into::into),
         user_prompt: values.text("user_prompt").map(Into::into),
+        extra_body: parse_extra_body(values.text("extra_body"))?,
         proxy_url: values.text("proxy_url").map(Into::into),
     };
     Ok(Arc::new(OpenAiCompat::with_options(config, options)?))
@@ -167,6 +220,9 @@ pub struct OpenAiCompatOptions {
     /// Plantilla del mensaje del usuario; `None` usa [`DEFAULT_USER_PROMPT`]. Si no incluye
     /// `{text}`, el texto se agrega al final: sin él no habría nada que traducir.
     pub user_prompt: Option<String>,
+    /// Campos que se agregan al cuerpo de la petición, después de `temperature` (así lo pisan).
+    /// Los de [`RESERVED_BODY_KEYS`] se ignoran.
+    pub extra_body: Option<serde_json::Map<String, serde_json::Value>>,
     /// Proxy global de la app (`AppConfig.proxy`). Las peticiones a `localhost` no lo usan: un
     /// servidor local (Ollama) no es alcanzable desde él. Ver `http::client`.
     pub proxy_url: Option<String>,
@@ -184,6 +240,14 @@ impl fmt::Debug for OpenAiCompatOptions {
             .field(
                 "user_prompt_chars",
                 &self.user_prompt.as_ref().map(|p| p.chars().count()),
+            )
+            // Solo los nombres: un valor podría ser un dato privado.
+            .field(
+                "extra_body_keys",
+                &self
+                    .extra_body
+                    .as_ref()
+                    .map(|map| map.keys().collect::<Vec<_>>()),
             )
             .field(
                 "proxy_url",
@@ -371,6 +435,11 @@ impl TranslateProvider for OpenAiCompat {
         });
         if let Some(temperature) = self.options.temperature {
             body["temperature"] = json!(temperature);
+        }
+        for (key, value) in self.options.extra_body.iter().flatten() {
+            if !is_reserved(key) {
+                body[key.as_str()] = value.clone();
+            }
         }
         let secrets = self.secrets();
         let mut builder = self.client.post(self.endpoint()).json(&body);
@@ -925,6 +994,10 @@ mod tests {
                 temperature: Some(0.2),
                 system_prompt: Some("Solo a {target}.".into()),
                 user_prompt: Some("Texto: {text}".into()),
+                extra_body: parse_extra_body(Some(
+                    r#"{"thinking": {"type": "disabled"}, "temperature": 0.7, "model": "otro", "N": 2}"#,
+                ))
+                .unwrap(),
                 proxy_url: None,
             },
         )
@@ -939,7 +1012,13 @@ mod tests {
             .map(|received| serde_json::from_slice(&received.body).unwrap())
             .collect();
         assert!(bodies[0].get("temperature").is_none());
-        assert_eq!(bodies[1]["temperature"], json!(0.2));
+        assert!(bodies[0].get("thinking").is_none());
+        // El JSON extra se agrega, pisa `temperature` y no puede cambiar el modelo.
+        assert_eq!(bodies[1]["temperature"], json!(0.7));
+        assert_eq!(bodies[1]["thinking"], json!({ "type": "disabled" }));
+        assert_eq!(bodies[1]["model"], "m");
+        assert_eq!(bodies[1]["stream"], true);
+        assert!(bodies[1].get("N").is_none() && bodies[1].get("n").is_none());
         assert_eq!(
             bodies[1]["messages"][0]["content"],
             "Solo a Spanish (or English if the text is already in Spanish)."
@@ -991,7 +1070,8 @@ mod tests {
                 "api_key",
                 "temperature",
                 "system_prompt",
-                "user_prompt"
+                "user_prompt",
+                "extra_body"
             ]
         );
     }
@@ -1028,12 +1108,15 @@ mod tests {
             ("temperature", "0,5"),
             ("system_prompt", "Traduce a {target}."),
             ("user_prompt", "{text}"),
+            ("extra_body", r#"{"enable_thinking": false}"#),
             // La inyecta la app desde `AppConfig.proxy`; no está en el esquema.
             ("proxy_url", "http://127.0.0.1:7890"),
         ]);
         assert!((DESCRIPTOR.build)(&all).is_ok());
 
         for (key, bad) in [
+            ("extra_body", "{thinking: false}"),
+            ("extra_body", "[1, 2]"),
             ("temperature", "caliente"),
             ("temperature", "9"),
             ("base_url", "x"),

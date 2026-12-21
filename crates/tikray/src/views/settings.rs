@@ -86,6 +86,9 @@ fn label_es(label: &str) -> String {
         "Message template ({source}, {target} and {text} are replaced)" => {
             "Plantilla del mensaje ({source}, {target} y {text} se reemplazan)"
         }
+        "Extra parameters (JSON added to the request; model, messages, stream, n and tools are ignored)" => {
+            "Parámetros adicionales (JSON que se agrega a la petición; se ignoran model, messages, stream, n y tools)"
+        }
         "Voice (for example es-MX-JorgeNeural)" => "Voz (por ejemplo es-MX-JorgeNeural)",
         other => other,
     };
@@ -387,7 +390,10 @@ impl FormState {
             .iter()
             .map(|field| {
                 let input = match &field.kind {
-                    FieldKind::Text { .. } | FieldKind::Url { .. } | FieldKind::Template { .. } => {
+                    FieldKind::Text { .. }
+                    | FieldKind::Url { .. }
+                    | FieldKind::Template { .. }
+                    | FieldKind::Json { .. } => {
                         Input::Text(values.text(field.key).unwrap_or_default().to_owned())
                     }
                     // Nunca se vuelca un secreto guardado en el formulario.
@@ -446,6 +452,20 @@ impl FormState {
                     let text = text.trim();
                     if !text.is_empty() {
                         entries.push((field.key.to_owned(), SettingValue::Text(text.to_owned())));
+                    }
+                }
+                (FieldKind::Json { .. }, Input::Text(text)) => {
+                    let text = text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if is_json_object(text) {
+                        entries.push((field.key.to_owned(), SettingValue::Text(text.to_owned())));
+                    } else {
+                        field.error = "Escribe un objeto JSON, entre llaves: \
+                                       {\"thinking\": {\"type\": \"disabled\"}}."
+                            .to_owned();
+                        valid = false;
                     }
                 }
                 (FieldKind::Url { .. }, Input::Text(text)) => {
@@ -523,6 +543,14 @@ impl FormState {
                             FormFieldKind::Multiline,
                             text.clone(),
                             String::new(),
+                            Vec::new(),
+                            0,
+                            false,
+                        ),
+                        (FieldKind::Json { placeholder }, Input::Text(text)) => (
+                            FormFieldKind::Multiline,
+                            text.clone(),
+                            placeholder.clone(),
                             Vec::new(),
                             0,
                             false,
@@ -610,6 +638,14 @@ fn text_placeholder(kind: &FieldKind) -> String {
         FieldKind::Url { .. } => "https://…".to_owned(),
         _ => String::new(),
     }
+}
+
+/// `true` si `text` es un objeto JSON (`{…}`): un número o una lista no sirven como parámetros.
+fn is_json_object(text: &str) -> bool {
+    matches!(
+        serde_json::from_str::<serde_json::Value>(text),
+        Ok(serde_json::Value::Object(_))
+    )
 }
 
 /// Lee un número con punto o coma decimal; `None` si no es un número o sale del rango.
@@ -1431,6 +1467,15 @@ mod tests {
         }
         // Una arroba en la ruta o la consulta no es un usuario.
         assert!(validate_url("https://api.example.com/v1?mail=a@b", &["http", "https"]).is_ok());
+    }
+
+    #[test]
+    fn json_fields_must_be_objects() {
+        assert!(is_json_object(r#"{"thinking": {"type": "disabled"}}"#));
+        assert!(is_json_object("{}"));
+        for bad in ["{thinking: false}", "[1]", "3", "\"texto\"", "{"] {
+            assert!(!is_json_object(bad), "{bad}");
+        }
     }
 
     // --- atajos ---

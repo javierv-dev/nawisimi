@@ -5363,6 +5363,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "raw-window-handle",
+ "serde_json",
  "slint",
  "slint-build",
  "tikray-core",

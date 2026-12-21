@@ -411,10 +411,12 @@ export component SettingsWindow inherits Window {
                                 height: 110px;
                                 font-size: 12px;
                                 text: field.text;
+                                placeholder-text: field.placeholder;
                                 accessible-label: field.label;
                                 edited(value) => { root.field-edited(index, value); }
                             }
-                            if editor.text != field.default-text: HorizontalLayout {
+                            // Solo las plantillas tienen texto por defecto al que volver.
+                            if field.default-text != "" && editor.text != field.default-text: HorizontalLayout {
                                 alignment: start;
                                 SecondaryButton {
                                     text: @tr("Restaurar la plantilla por defecto");

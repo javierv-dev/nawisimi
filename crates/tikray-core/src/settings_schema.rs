@@ -46,6 +46,11 @@ pub enum FieldKind {
     Template {
         default: String,
     },
+    /// Objeto JSON de varias líneas, opcional. El formulario valida que sea un objeto antes de
+    /// guardarlo. `placeholder` es el texto gris del campo vacío: ejemplos para copiar.
+    Json {
+        placeholder: String,
+    },
 }
 
 impl FieldKind {
@@ -56,7 +61,7 @@ impl FieldKind {
                 default.clone().map(SettingValue::Text)
             }
             Self::Template { default } => Some(SettingValue::Text(default.clone())),
-            Self::Secret => None,
+            Self::Secret | Self::Json { .. } => None,
             Self::Select { options, default } => {
                 options.get(*default).cloned().map(SettingValue::Text)
             }
