@@ -1,4 +1,4 @@
-import { ComboBox, LineEdit, Switch, ScrollView, Palette } from "std-widgets.slint";
+import { ComboBox, LineEdit, Switch, ScrollView, Palette, TextEdit } from "std-widgets.slint";
 import { Theme, Icons, Glyph, IconButton, PrimaryButton, SecondaryButton } from "theme.slint";
 
 // Una fila de la lista de servicios de traducción.
@@ -13,7 +13,7 @@ export struct ServiceRow {
     can-move-down: bool,
 }
 
-export enum FormFieldKind { text, secret, select, number, toggle }
+export enum FormFieldKind { text, secret, select, number, toggle, multiline }
 
 // Un campo del formulario de un servicio, generado desde su `SettingsSchema`.
 export struct FormFieldRow {
@@ -27,6 +27,8 @@ export struct FormFieldRow {
     toggle: bool,
     // Secreto que ya está guardado: el campo queda vacío y se muestra "Guardada".
     has-secret: bool,
+    // Texto por defecto de una plantilla: si lo escrito difiere, se ofrece «Restaurar».
+    default-text: string,
     error: string,
 }
 
@@ -188,6 +190,7 @@ export component SettingsWindow inherits Window {
     callback field-selected(int, int);
     callback field-toggled(int, bool);
     callback clear-secret(int);
+    callback restore-field(int);
     callback save-service();
 
     // Atajos
@@ -400,6 +403,23 @@ export component SettingsWindow inherits Window {
                                 checked: field.toggle;
                                 accessible-label: field.label;
                                 toggled => { root.field-toggled(index, self.checked); }
+                            }
+                        }
+                        if field.kind == FormFieldKind.multiline: VerticalLayout {
+                            spacing: 6px;
+                            editor := TextEdit {
+                                height: 110px;
+                                font-size: 12px;
+                                text: field.text;
+                                accessible-label: field.label;
+                                edited(value) => { root.field-edited(index, value); }
+                            }
+                            if editor.text != field.default-text: HorizontalLayout {
+                                alignment: start;
+                                SecondaryButton {
+                                    text: @tr("Restaurar la plantilla por defecto");
+                                    clicked => { root.restore-field(index); }
+                                }
                             }
                         }
                         if field.error != "": Text {

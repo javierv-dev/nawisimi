@@ -363,7 +363,15 @@ impl MainWindowView {
         self.ui.set_source_detected(detected.is_some());
         self.ui
             .set_source_index(i32::try_from(source_index).unwrap_or(0));
-        self.ui.set_target_label(lang_name(target).into());
+        // Mismo criterio que `TranslateRequest::effective_target`: si el texto ya está en el
+        // destino, se traduce al alternativo, y la cápsula debe decirlo.
+        let alternate = app::core()
+            .config()
+            .alternate()
+            .filter(|_| fixed.or(detected) == Some(target));
+        self.ui
+            .set_target_label(lang_name(alternate.unwrap_or(target)).into());
+        self.ui.set_target_is_alternate(alternate.is_some());
         self.ui
             .set_target_index(i32::try_from(lang_index(target)).unwrap_or(0));
     }
@@ -514,7 +522,8 @@ impl MainWindowView {
             .state
             .borrow()
             .source
-            .or_else(|| tikray_core::detect::detect(&text));
+            // La misma detección que las cápsulas: así el destino que muestran es el que se usa.
+            .or_else(|| detect_for_ui(&text));
         TranslateRequest {
             text,
             source,
@@ -1212,8 +1221,8 @@ fn lang_index(lang: Lang) -> usize {
         .unwrap_or(0)
 }
 
-/// Idioma del texto para las cápsulas. Con una muestra del principio basta y evita analizar
-/// textos enormes en cada tecla.
+/// Idioma del texto, para las cápsulas y para la petición (deben coincidir). Con una muestra del
+/// principio basta y evita analizar textos enormes en cada tecla.
 fn detect_for_ui(text: &str) -> Option<Lang> {
     let sample: String = text.chars().take(1000).collect();
     tikray_core::detect::detect(&sample)

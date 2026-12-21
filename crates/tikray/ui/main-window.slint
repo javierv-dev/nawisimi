@@ -448,6 +448,8 @@ export component MainWindow inherits Window {
     in property <string> source-label;
     in property <bool> source-detected;
     in property <string> target-label;
+    // El texto ya está en el idioma de destino: se traduce al alternativo y la cápsula lo muestra.
+    in property <bool> target-is-alternate;
     in property <[string]> source-langs;
     in property <[string]> target-langs;
     in property <int> source-index;
@@ -606,7 +608,7 @@ export component MainWindow inherits Window {
                     }
                     target-pill := LangPill {
                         horizontal-stretch: 1;
-                        hint: @tr("Traducir a");
+                        hint: root.target-is-alternate ? @tr("Idioma alternativo") : @tr("Traducir a");
                         label: root.target-label;
                         open: root.menu == 2;
                         clicked => {

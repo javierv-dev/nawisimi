@@ -148,7 +148,10 @@ impl SecretStore for MemorySecretStore {
 fn fits(kind: &FieldKind, value: &SettingValue) -> bool {
     match (kind, value) {
         (
-            FieldKind::Text { .. } | FieldKind::Url { .. } | FieldKind::Secret,
+            FieldKind::Text { .. }
+            | FieldKind::Url { .. }
+            | FieldKind::Secret
+            | FieldKind::Template { .. },
             SettingValue::Text(_),
         )
         | (FieldKind::Toggle { .. }, SettingValue::Toggle(_)) => true,

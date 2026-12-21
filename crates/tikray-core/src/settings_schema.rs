@@ -40,6 +40,12 @@ pub enum FieldKind {
     Toggle {
         default: bool,
     },
+    /// Texto de varias líneas que el formulario muestra ya escrito con `default`, para que el
+    /// usuario lo edite (por ejemplo, un prompt). Igual que los demás defectos, no se guarda: si
+    /// una versión nueva mejora la plantilla, la recibe quien no la cambió.
+    Template {
+        default: String,
+    },
 }
 
 impl FieldKind {
@@ -49,6 +55,7 @@ impl FieldKind {
             Self::Text { default } | Self::Url { default } => {
                 default.clone().map(SettingValue::Text)
             }
+            Self::Template { default } => Some(SettingValue::Text(default.clone())),
             Self::Secret => None,
             Self::Select { options, default } => {
                 options.get(*default).cloned().map(SettingValue::Text)

@@ -80,8 +80,11 @@ fn label_es(label: &str) -> String {
         "Temperature (0 to 2, empty = server default)" => {
             "Temperatura (0 a 2; vacío = la del servidor)"
         }
-        "System prompt (optional; {target}, {alternate} and {source} are replaced)" => {
-            "Instrucción del sistema (opcional; {target}, {alternate} y {source} se reemplazan)"
+        "System prompt (role and rules; {source} and {target} are replaced)" => {
+            "Instrucción del sistema (rol y reglas; {source} y {target} se reemplazan)"
+        }
+        "Message template ({source}, {target} and {text} are replaced)" => {
+            "Plantilla del mensaje ({source}, {target} y {text} se reemplazan)"
         }
         "Voice (for example es-MX-JorgeNeural)" => "Voz (por ejemplo es-MX-JorgeNeural)",
         other => other,
@@ -384,7 +387,7 @@ impl FormState {
             .iter()
             .map(|field| {
                 let input = match &field.kind {
-                    FieldKind::Text { .. } | FieldKind::Url { .. } => {
+                    FieldKind::Text { .. } | FieldKind::Url { .. } | FieldKind::Template { .. } => {
                         Input::Text(values.text(field.key).unwrap_or_default().to_owned())
                     }
                     // Nunca se vuelca un secreto guardado en el formulario.
@@ -434,7 +437,12 @@ impl FormState {
         for field in &mut self.fields {
             field.error.clear();
             match (&field.kind, &field.input) {
-                (FieldKind::Text { .. } | FieldKind::Secret, Input::Text(text)) => {
+                // Una plantilla igual a la de por defecto tampoco se guarda (lo filtra el
+                // almacén), así que no hace falta tratarla aparte.
+                (
+                    FieldKind::Text { .. } | FieldKind::Secret | FieldKind::Template { .. },
+                    Input::Text(text),
+                ) => {
                     let text = text.trim();
                     if !text.is_empty() {
                         entries.push((field.key.to_owned(), SettingValue::Text(text.to_owned())));
@@ -505,8 +513,20 @@ impl FormState {
         self.fields
             .iter()
             .map(|field| {
+                let default_text = match &field.kind {
+                    FieldKind::Template { default } => default.as_str(),
+                    _ => "",
+                };
                 let (kind, text, placeholder, options, selected, toggle) =
                     match (&field.kind, &field.input) {
+                        (FieldKind::Template { .. }, Input::Text(text)) => (
+                            FormFieldKind::Multiline,
+                            text.clone(),
+                            String::new(),
+                            Vec::new(),
+                            0,
+                            false,
+                        ),
                         (FieldKind::Secret, Input::Text(text)) => (
                             FormFieldKind::Secret,
                             text.clone(),
@@ -576,6 +596,7 @@ impl FormState {
                     selected,
                     toggle,
                     has_secret: field.has_secret,
+                    default_text: default_text.into(),
                     error: field.error.as_str().into(),
                 }
             })
@@ -760,6 +781,10 @@ impl SettingsView {
         ui.on_clear_secret({
             let weak = weak.clone();
             move |index| with_view(&weak, |view| view.clear_secret(index))
+        });
+        ui.on_restore_field({
+            let weak = weak.clone();
+            move |index| with_view(&weak, |view| view.restore_field(index))
         });
         ui.on_save_service({
             let weak = weak.clone();
@@ -1146,6 +1171,23 @@ impl SettingsView {
                 }
             }
         }
+    }
+
+    /// Vuelve a escribir la plantilla por defecto en el campo. Se guarda con «Guardar», como
+    /// cualquier otro cambio.
+    fn restore_field(&self, index: i32) {
+        {
+            let mut state = self.state.borrow_mut();
+            let field = usize::try_from(index)
+                .ok()
+                .and_then(|index| state.form.as_mut()?.fields.get_mut(index));
+            if let Some(field) = field
+                && let FieldKind::Template { default } = &field.kind
+            {
+                field.input = Input::Text(default.clone());
+            }
+        }
+        self.show_form();
     }
 
     fn clear_secret(&self, index: i32) {
