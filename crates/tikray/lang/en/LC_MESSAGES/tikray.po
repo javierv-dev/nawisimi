@@ -27,6 +27,10 @@ msgstr "About"
 msgid "Salir"
 msgstr "Exit"
 
+# Capa de captura (ui/capture-overlay.slint)
+msgid "Arrastra para seleccionar una región. Esc cancela."
+msgstr "Drag to select an area. Press Esc to cancel."
+
 # Ventana principal (ui/main-window.slint)
 msgid "Traduciendo…"
 msgstr "Translating…"
@@ -93,8 +97,11 @@ msgid_plural "{n} caracteres"
 msgstr[0] "{n} character"
 msgstr[1] "{n} characters"
 
-msgid "Enter traduce · Shift+Enter, salto de línea"
-msgstr "Enter translates · Shift+Enter for a new line"
+msgid "Enter traduce"
+msgstr "Enter translates"
+
+msgid "Shift+Enter: salto de línea"
+msgstr "Shift+Enter: new line"
 
 msgid "Leer el texto en voz alta"
 msgstr "Read the text aloud"
@@ -154,8 +161,8 @@ msgstr "Favorites"
 msgid "Borrar todo"
 msgstr "Clear all"
 
-msgid "¿Borrar el historial? No se puede deshacer."
-msgstr "Clear the history? This can't be undone."
+msgid "El borrado afecta a todo el historial, aunque hayas aplicado filtros. No se puede deshacer."
+msgstr "This clears the entire history, even when filters are applied. It can't be undone."
 
 msgid "Cancelar"
 msgstr "Cancel"
@@ -233,8 +240,26 @@ msgstr "Empty = no proxy. Formats: http://, https:// or socks5://. Used for all 
 msgid "Guardar"
 msgstr "Save"
 
-msgid "Activa los que quieras comparar. Las tarjetas salen en el orden de esta lista."
-msgstr "Enable the ones you want to compare. Cards appear in the order of this list."
+msgid "Activar o desactivar {}"
+msgstr "Enable or disable {}"
+
+msgid "Configurar {}"
+msgstr "Configure {}"
+
+msgid "Seleccionado"
+msgstr "Selected"
+
+msgid "La activación y el orden de las tarjetas se guardan al instante."
+msgstr "Enabled services and card order are saved immediately."
+
+msgid "Selecciona el nombre de un servicio para configurarlo."
+msgstr "Select a service name to configure it."
+
+msgid "Los cambios del formulario se aplican al pulsar «Guardar»."
+msgstr "Changes to the form take effect when you select Save."
+
+msgid "Borrar una clave tiene efecto inmediato."
+msgstr "Removing a key takes effect immediately."
 
 msgid "Elige un servicio de la lista para configurarlo."
 msgstr "Choose a service from the list to set it up."
@@ -272,6 +297,12 @@ msgstr "Translator, OCR and text-to-speech for Windows. Compare several translat
 
 msgid "Licencia: {}"
 msgstr "License: {}"
+
+msgid "Abrir el repositorio en el navegador"
+msgstr "Open repository in browser"
+
+msgid "No se pudo abrir el repositorio en el navegador."
+msgstr "Couldn't open the repository in the browser."
 
 msgid "Servicios no oficiales"
 msgstr "Unofficial services"

@@ -4,8 +4,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use slint::ComponentHandle;
-
 use crate::ui::AboutWindow;
 
 thread_local! {
@@ -26,10 +24,7 @@ pub fn open() {
         slot.clone()
     });
     let Some(window) = window else { return };
-    window
-        .global::<crate::ui::Theme>()
-        .set_dark(super::is_dark());
-    if let Err(error) = super::settings::show_and_focus(&*window) {
+    if let Err(error) = super::show_and_focus(&*window) {
         tracing::error!("no se pudo mostrar «Acerca de»: {error}");
     }
 }
@@ -38,14 +33,13 @@ pub fn open() {
 pub(super) fn refresh_theme() {
     let window = VIEW.with(|cell| cell.borrow().clone());
     if let Some(window) = window {
-        window
-            .global::<crate::ui::Theme>()
-            .set_dark(super::is_dark());
+        super::refresh_secondary_theme(&*window);
     }
 }
 
 fn create() -> Result<AboutWindow, slint::PlatformError> {
     let window = AboutWindow::new()?;
+    super::watch_secondary_theme(&window);
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_license(env!("CARGO_PKG_LICENSE").into());
     window.set_repository(repository().unwrap_or_default().into());

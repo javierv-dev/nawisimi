@@ -1,5 +1,5 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Glyph, IconButton, Icons, PrimaryButton, Theme } from "theme.slint";
+import { ButtonSurface, Glyph, IconButton, Icons, PrimaryButton, Theme } from "theme.slint";
 
 // Aviso en lugar de resultados cuando no hay texto que traducir o algo salió mal. Los textos
 // viven aquí (y no en Rust) para que la i18n de H7 los alcance con @tr.
@@ -58,19 +58,18 @@ export struct CardData {
     copied: bool,
 }
 
-component LangPill inherits Rectangle {
+component LangPill inherits ButtonSurface {
     in property <string> label;
     in property <string> hint;
     in property <bool> open;
-    callback clicked();
     height: 34px;
     border-radius: 8px;
-    background: touch.has-hover ? Theme.card-hover : Theme.card;
-    border-width: 1px;
-    border-color: root.open ? Theme.accent.transparentize(40%) : Theme.border;
-    accessible-role: button;
+    background: self.has-hover ? Theme.card-hover : Theme.card;
+    rest-border-width: 1px;
+    rest-border-color: root.open ? Theme.accent.transparentize(40%) : Theme.border;
     accessible-label: root.hint + ": " + root.label;
-    accessible-action-default => { root.clicked(); }
+    accessible-expandable: true;
+    accessible-expanded: root.open;
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 8px;
@@ -98,27 +97,20 @@ component LangPill inherits Rectangle {
             color: Theme.muted;
         }
     }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 // Botón con borde y texto de color, para las acciones dentro de una tarjeta con error.
-component OutlineButton inherits Rectangle {
+component OutlineButton inherits ButtonSurface {
     in property <string> text;
     in property <string> glyph;
     in property <color> tone;
-    callback clicked();
     width: content.preferred-width + 24px;
     height: 28px;
     border-radius: 6px;
-    border-width: 1px;
-    border-color: root.tone.transparentize(50%);
-    background: touch.has-hover ? root.tone.transparentize(88%) : transparent;
-    accessible-role: button;
+    rest-border-width: 1px;
+    rest-border-color: root.tone.transparentize(50%);
+    background: self.has-hover ? root.tone.transparentize(88%) : transparent;
     accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
     content := HorizontalLayout {
         alignment: center;
         spacing: 6px;
@@ -130,10 +122,6 @@ component OutlineButton inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 // Tarjeta de un servicio, de alto fijo (`CardMetrics`): abierta o colapsada a una fila. El texto
@@ -143,6 +131,7 @@ component ResultCard inherits Rectangle {
     // Modo acordeón: solo una tarjeta abierta; las demás son una fila que la abre al pulsarla.
     in property <bool> collapsible;
     in property <bool> expanded: true;
+    in property <bool> menu-open;
     callback expand-requested();
     callback speak-clicked();
     callback copy-clicked();
@@ -154,21 +143,24 @@ component ResultCard inherits Rectangle {
     private property <bool> collapsed: root.collapsible && !root.expanded;
     height: root.collapsed ? CardMetrics.collapsed : CardMetrics.expanded;
     border-radius: 10px;
-    background: root.collapsed && row-touch.has-hover ? Theme.card-hover : Theme.card;
+    background: root.collapsed && row-button.has-hover ? Theme.card-hover : Theme.card;
     border-width: 1px;
     border-color: root.has-error ? Theme.error.transparentize(60%) : Theme.border;
     accessible-role: groupbox;
     accessible-label: root.data.name;
-    // Solo para lectores de pantalla: la fila colapsada se anuncia como botón.
-    if root.collapsed: Rectangle {
-        accessible-role: button;
-        accessible-label: root.data.name + ": " + root.data.preview;
-        accessible-action-default => { root.expand-requested(); }
-    }
-    // Debajo del contenido: los botones de ícono de la cabecera reciben sus propios clics.
-    row-touch := TouchArea {
-        enabled: root.collapsed;
-        mouse-cursor: root.collapsed ? MouseCursor.pointer : MouseCursor.default;
+    // La cabecera sigue en el orden de Tab al expandirse para no perder el foco.
+    row-button := ButtonSurface {
+        x: 0px;
+        y: 0px;
+        height: CardMetrics.collapsed;
+        border-radius: root.border-radius;
+        visible: root.collapsible;
+        enabled: root.collapsible;
+        accessible-label: root.collapsed && root.data.preview != ""
+            ? root.data.name + ": " + root.data.preview : root.data.name;
+        accessible-expandable: true;
+        accessible-expanded: !root.collapsed;
+        accessible-action-expand => { root.expand-requested(); }
         clicked => { root.expand-requested(); }
     }
     VerticalLayout {
@@ -249,9 +241,15 @@ component ResultCard inherits Rectangle {
                 active: root.data.copied;
                 clicked => { root.copy-clicked(); }
             }
-            if !root.collapsed && root.data.state != CardState.broken: more := IconButton {
+            if !root.collapsed && root.data.state != CardState.broken: IconButton {
+                private property <bool> menu-open: root.menu-open;
+                changed menu-open => {
+                    if (!self.menu-open) { self.focus-control(); }
+                }
                 glyph: Icons.more;
                 tooltip: @tr("Más opciones");
+                accessible-expandable: true;
+                accessible-expanded: self.menu-open;
                 clicked => { root.menu-requested(self.absolute-position); }
             }
         }
@@ -346,7 +344,8 @@ component Banner inherits Rectangle {
                     width: root.action != "" ? action-button.width : 0px;
                     height: 28px;
                     action-button := OutlineButton {
-                        visible: root.action != "";
+                        visible: root.shown && root.action != "";
+                        enabled: self.visible;
                         text: root.action;
                         glyph: "";
                         tone: root.error ? Theme.error : Theme.accent;
@@ -370,17 +369,18 @@ component MenuPanel inherits Rectangle {
     drop-shadow-offset-y: 4px;
 }
 
-component MenuRow inherits Rectangle {
+component MenuRow inherits ButtonSurface {
     in property <string> text;
     in property <string> glyph;
     in property <bool> selected;
-    callback clicked();
+    tab-stop: false;
     height: 32px;
     border-radius: 6px;
-    background: touch.has-hover ? Theme.subtle : root.selected ? Theme.accent-soft : transparent;
-    accessible-role: button;
+    background: self.has-hover ? Theme.subtle : root.selected ? Theme.accent-soft : transparent;
+    accessible-role: list-item;
     accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
+    accessible-item-selectable: root.glyph == "";
+    accessible-item-selected: root.selected;
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -394,10 +394,6 @@ component MenuRow inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -488,6 +484,11 @@ export component MainWindow inherits Window {
     private property <length> menu-x;
     private property <length> menu-y;
     private property <length> menu-width: 200px;
+    private property <int> menu-row: -1;
+    private property <[string]> menu-items: root.menu == 1 ? root.source-langs
+        : root.menu == 2 ? root.target-langs
+        : root.menu == 3 && root.menu-can-retry ? [@tr("Reintentar"), @tr("Configurar")]
+        : root.menu == 3 ? [@tr("Configurar")] : [];
     // Acordeón desde dos tarjetas; con una sola, va abierta.
     private property <bool> accordion: root.cards.length >= 2;
     // Si las tarjetas cambian de número, una que ya no existe equivale a la primera.
@@ -497,24 +498,94 @@ export component MainWindow inherits Window {
     private property <length> results-height: root.cards.length == 0 ? CardMetrics.collapsed
         : CardMetrics.expanded + (root.cards.length - 1) * (CardMetrics.collapsed + CardMetrics.gap);
 
+    function move-menu-focus(row: int) {
+        if (root.menu-items.length > 0) {
+            root.menu-row = row;
+            menu-list.ensure-row-visible(row, ScrollBehavior.instant);
+        }
+    }
+
+    function open-menu(kind: int, row: int) {
+        root.menu = kind;
+        root.move-menu-focus(clamp(row, 0, root.menu-items.length - 1));
+        menu-focus.focus();
+    }
+
+    function close-menu() {
+        let trigger = root.menu;
+        root.menu = 0;
+        if (trigger == 1) {
+            source-pill.focus-control();
+        } else if (trigger == 2) {
+            target-pill.focus-control();
+        }
+        // Para ⋯, la tarjeta devuelve el foco a su botón si sigue existiendo.
+    }
+
+    changed menu => {
+        // Rust también cierra el menú al rehacer tarjetas. Usa la entrada si no queda disparador.
+        if (root.menu == 0 && menu-focus.has-focus) {
+            input.focus();
+        }
+    }
+
+    function activate-menu-row(row: int) {
+        let kind = root.menu;
+        let card = root.menu-card;
+        let retry = root.menu-can-retry && row == 0;
+        root.close-menu();
+        if (kind == 1) {
+            root.source-picked(row);
+        } else if (kind == 2) {
+            root.target-picked(row);
+        } else if (kind == 3 && retry) {
+            root.card-retry-clicked(card);
+        } else if (kind == 3) {
+            root.card-configure-clicked(card);
+        }
+    }
+
     // Al mostrarse con foco, se escribe directo en la entrada.
     forward-focus: input;
 
     FocusScope {
-        // Se captura antes de que la entrada la use: Enter traduce y Shift+Enter deja pasar el
-        // salto de línea.
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // El menú toma las teclas antes; en la entrada Enter traduce y Shift+Enter inserta un salto.
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
-                if (root.menu != 0) {
-                    root.menu = 0;
-                } else {
-                    root.close-clicked();
+                if (!event.repeat) {
+                    if (root.menu != 0) {
+                        root.close-menu();
+                    } else {
+                        root.close-clicked();
+                    }
+                }
+                return accept;
+            }
+            if (root.menu != 0) {
+                let count = root.menu-items.length;
+                if (event.text == Key.Return || event.text == Key.Space) {
+                    if (!event.repeat && count > 0) {
+                        root.activate-menu-row(clamp(root.menu-row, 0, count - 1));
+                    }
+                    return accept;
+                }
+                if (count > 0) {
+                    if (event.text == Key.DownArrow || (event.text == Key.Tab && !event.modifiers.shift)) {
+                        root.move-menu-focus(mod(root.menu-row + 1, count));
+                    } else if (event.text == Key.UpArrow || event.text == Key.Backtab || event.text == Key.Tab) {
+                        root.move-menu-focus(mod(root.menu-row + count - 1, count));
+                    } else if (event.text == Key.Home) {
+                        root.move-menu-focus(0);
+                    } else if (event.text == Key.End) {
+                        root.move-menu-focus(count - 1);
+                    }
                 }
                 return accept;
             }
             if (event.text == Key.Return && !event.modifiers.shift && input.has-focus) {
-                root.menu = 0;
-                root.translate-clicked();
+                if (!event.repeat) { root.translate-clicked(); }
                 return accept;
             }
             reject
@@ -595,7 +666,7 @@ export component MainWindow inherits Window {
                             root.menu-x = self.absolute-position.x;
                             root.menu-y = self.absolute-position.y + self.height + 4px;
                             root.menu-width = max(self.width, 200px);
-                            root.menu = 1;
+                            root.open-menu(1, root.source-index);
                         }
                     }
                     VerticalLayout {
@@ -615,7 +686,7 @@ export component MainWindow inherits Window {
                             root.menu-x = self.absolute-position.x;
                             root.menu-y = self.absolute-position.y + self.height + 4px;
                             root.menu-width = max(self.width, 200px);
-                            root.menu = 2;
+                            root.open-menu(2, root.target-index);
                         }
                     }
                 }
@@ -629,8 +700,8 @@ export component MainWindow inherits Window {
                         height: 162px;
                         border-radius: 10px;
                         background: Theme.card;
-                        border-width: 1px;
-                        border-color: input.has-focus ? Theme.accent.transparentize(40%) : Theme.border;
+                        border-width: input.has-focus ? 2px : 1px;
+                        border-color: input.has-focus ? Theme.accent : Theme.border;
                         VerticalLayout {
                             padding: 12px;
                             padding-bottom: 8px;
@@ -650,6 +721,7 @@ export component MainWindow inherits Window {
                                         y: 0px;
                                         width: flick.width;
                                         height: max(self.preferred-height, flick.height);
+                                        single-line: false;
                                         wrap: word-wrap;
                                         text <=> root.source-text;
                                         font-size: 14px;
@@ -690,18 +762,26 @@ export component MainWindow inherits Window {
                                         alignment: center;
                                         horizontal-stretch: 1;
                                         min-width: 0px;
-                                        Text {
-                                            text: @tr("{n} carácter" | "{n} caracteres" % root.source-text.character-count);
-                                            font-size: 11px;
-                                            color: Theme.muted;
-                                            overflow: elide;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                text: @tr("Enter traduce");
+                                                font-size: 12px;
+                                                color: Theme.muted;
+                                            }
+                                            Text {
+                                                text: @tr("{n} carácter" | "{n} caracteres" % root.source-text.character-count);
+                                                font-size: 12px;
+                                                color: Theme.muted;
+                                                horizontal-stretch: 1;
+                                                horizontal-alignment: right;
+                                                overflow: elide;
+                                            }
                                         }
-                                        // Leyenda de teclas: el usuario no tiene que adivinarlas.
                                         Text {
-                                            text: @tr("Enter traduce · Shift+Enter, salto de línea");
-                                            font-size: 11px;
+                                            text: @tr("Shift+Enter: salto de línea");
+                                            font-size: 12px;
                                             color: Theme.muted;
-                                            overflow: elide;
                                         }
                                     }
                                     VerticalLayout {
@@ -799,6 +879,7 @@ export component MainWindow inherits Window {
                                 data: card;
                                 collapsible: root.accordion;
                                 expanded: !root.accordion || index == root.open-card;
+                                menu-open: root.menu == 3 && root.menu-card == index;
                                 expand-requested => { root.expanded-card = index; }
                                 speak-clicked => { root.card-speak-clicked(index); }
                                 copy-clicked => { root.card-copy-clicked(index); }
@@ -809,7 +890,7 @@ export component MainWindow inherits Window {
                                     root.menu-x = position.x + 30px - 170px;
                                     root.menu-y = position.y + 32px;
                                     root.menu-card = index;
-                                    root.menu = 3;
+                                    root.open-menu(3, 0);
                                 }
                             }
                         }
@@ -817,55 +898,43 @@ export component MainWindow inherits Window {
                 }
             }
         }
-    }
 
-    // Capa de menús: la de abajo cierra el menú con cualquier clic fuera de él.
-    if root.menu != 0: TouchArea {
-        clicked => { root.menu = 0; }
-    }
-
-    if root.menu == 1 || root.menu == 2: MenuPanel {
-        x: root.menu-x;
-        y: root.menu-y;
-        width: root.menu-width;
-        height: min(300px, root.height - root.menu-y - 8px);
-        ListView {
-            for name[index] in root.menu == 1 ? root.source-langs : root.target-langs: MenuRow {
-                text: name;
-                selected: index == (root.menu == 1 ? root.source-index : root.target-index);
-                clicked => {
-                    if (root.menu == 1) {
-                        root.source-picked(index);
-                    } else {
-                        root.target-picked(index);
-                    }
-                    root.menu = 0;
-                }
-            }
+        // La capa inferior cierra el menú: el clic no alcanza los controles de fondo.
+        TouchArea {
+            enabled: root.menu != 0;
+            clicked => { root.close-menu(); }
         }
-    }
 
-    if root.menu == 3: MenuPanel {
-        x: root.menu-x;
-        y: root.menu-y;
-        width: 170px;
-        height: (root.menu-can-retry ? 2 : 1) * 32px + 12px;
-        VerticalLayout {
-            padding: 6px;
-            if root.menu-can-retry: MenuRow {
-                text: @tr("Reintentar");
-                glyph: Icons.retry;
-                clicked => {
-                    root.menu = 0;
-                    root.card-retry-clicked(root.menu-card);
-                }
-            }
-            MenuRow {
-                text: @tr("Configurar");
-                glyph: Icons.settings;
-                clicked => {
-                    root.menu = 0;
-                    root.card-configure-clicked(root.menu-card);
+        menu-focus := FocusScope {
+            visible: root.menu != 0;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            accessible-role: list;
+            accessible-item-count: root.menu-items.length;
+            accessible-delegate-focus: root.menu-row;
+
+            MenuPanel {
+                x: root.menu-x;
+                y: root.menu == 3 ? min(root.menu-y, root.height - self.height - 8px) : root.menu-y;
+                width: root.menu == 3 ? 170px : root.menu-width;
+                height: root.menu == 3 ? root.menu-items.length * 32px + 12px : min(300px, root.height - root.menu-y - 8px);
+
+                menu-list := ListView {
+                    x: root.menu == 3 ? 6px : 0px;
+                    y: self.x;
+                    width: parent.width - 2 * self.x;
+                    height: parent.height - 2 * self.y;
+                    accessible-role: none;
+
+                    for name[index] in root.menu-items: MenuRow {
+                        text: name;
+                        glyph: root.menu != 3 ? "" : root.menu-can-retry && index == 0 ? Icons.retry : Icons.settings;
+                        selected: (root.menu == 1 && index == root.source-index)
+                            || (root.menu == 2 && index == root.target-index);
+                        focus-highlight: index == root.menu-row;
+                        accessible-item-index: index;
+                        clicked => { root.activate-menu-row(index); }
+                    }
                 }
             }
         }

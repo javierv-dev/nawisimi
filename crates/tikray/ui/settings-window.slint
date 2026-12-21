@@ -1,5 +1,5 @@
 import { ComboBox, LineEdit, Switch, ScrollView, Palette, TextEdit } from "std-widgets.slint";
-import { Theme, Icons, Glyph, IconButton, PrimaryButton, SecondaryButton } from "theme.slint";
+import { Theme, Icons, Glyph, ButtonSurface, IconButton, PrimaryButton, SecondaryButton } from "theme.slint";
 
 // Una fila de la lista de servicios de traducción.
 export struct ServiceRow {
@@ -51,7 +51,7 @@ component FieldLabel inherits Text {
 }
 
 component Hint inherits Text {
-    font-size: 11px;
+    font-size: 12px;
     color: Theme.muted;
     wrap: word-wrap;
 }
@@ -64,17 +64,15 @@ component Message inherits Text {
     wrap: word-wrap;
 }
 
-component NavItem inherits Rectangle {
+component NavItem inherits ButtonSurface {
     in property <string> text;
     in property <string> glyph;
     in property <bool> selected;
-    callback clicked();
     height: 34px;
     border-radius: 8px;
-    background: selected ? Theme.accent-soft : touch.has-hover ? Theme.subtle : transparent;
-    accessible-role: button;
+    background: selected ? Theme.accent-soft : self.has-hover ? Theme.subtle : transparent;
     accessible-label: text;
-    accessible-action-default => { root.clicked(); }
+    accessible-description: selected ? @tr("Seleccionado") : "";
     HorizontalLayout {
         padding-left: 10px;
         spacing: 10px;
@@ -87,65 +85,101 @@ component NavItem inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
+
+enum ServiceFocus { activation, move-up, move-down }
 
 component ServiceListItem inherits Rectangle {
     in property <ServiceRow> item;
+    in property <int> focus-request;
+    in property <ServiceFocus> focus-action;
     callback selected();
     callback toggled(bool);
-    callback move-up();
-    callback move-down();
-    height: 48px;
-    border-radius: 8px;
-    background: item.selected ? Theme.accent-soft : touch.has-hover ? Theme.subtle : transparent;
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.selected(); }
+    callback moved(int);
+    private property <bool> can-reorder: root.item.can-move-up || root.item.can-move-down;
+    height: root.item.needs-setup ? 58px : 48px;
+
+    changed item => { activation.checked = root.item.enabled; }
+    // La lista cambia de orden; el foco sigue al servicio, no al índice de la fila anterior.
+    changed focus-request => {
+        if (root.focus-request > 0) {
+            if (root.focus-action == ServiceFocus.activation) { activation.focus(); }
+            else if (root.focus-action == ServiceFocus.move-up && up.enabled) { up.focus-control(); }
+            else if (root.focus-action == ServiceFocus.move-down && down.enabled) { down.focus-control(); }
+            else { configure.focus-control(); }
+        }
     }
+
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 4px;
         spacing: 6px;
-        Switch {
+        activation := Switch {
             checked: root.item.enabled;
-            accessible-label: root.item.name;
-            toggled => { root.toggled(self.checked); }
+            accessible-label: @tr("Activar o desactivar {}", root.item.name);
+            toggled => {
+                root.toggled(self.checked);
+                self.checked = root.item.enabled;
+            }
         }
-        VerticalLayout {
-            alignment: center;
+        configure := ButtonSurface {
             horizontal-stretch: 1;
-            Text {
-                text: root.item.name;
-                font-size: 13px;
-                font-weight: 600;
-                color: Theme.text;
-                overflow: elide;
-            }
-            if root.item.needs-setup: Text {
-                text: @tr("Falta configurarlo");
-                font-size: 11px;
-                color: Theme.error;
+            border-radius: 8px;
+            background: root.item.selected ? Theme.accent-soft : self.has-hover ? Theme.subtle : transparent;
+            accessible-label: @tr("Configurar {}", root.item.name);
+            accessible-description: root.item.selected ? @tr("Seleccionado") : "";
+            clicked => { root.selected(); }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 6px;
+                spacing: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.item.name;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: root.item.selected ? Theme.accent : Theme.text;
+                        wrap: word-wrap;
+                    }
+                    if root.item.needs-setup: Text {
+                        text: @tr("Falta configurarlo");
+                        font-size: 12px;
+                        color: Theme.error;
+                        overflow: elide;
+                    }
+                }
+                Glyph {
+                    text: "\u{E76C}"; // Indicador de que el nombre abre el formulario.
+                    font-size: 10px;
+                    width: 12px;
+                    color: root.item.selected ? Theme.accent : Theme.muted;
+                }
             }
         }
-        if root.item.enabled: IconButton {
-            glyph: Icons.up;
-            tooltip: @tr("Subir");
-            size: 26px;
-            y: (root.height - self.height) / 2;
-            enabled: root.item.can-move-up;
-            clicked => { root.move-up(); }
-        }
-        if root.item.enabled: IconButton {
-            glyph: Icons.down;
-            tooltip: @tr("Bajar");
-            size: 26px;
-            y: (root.height - self.height) / 2;
-            enabled: root.item.can-move-down;
-            clicked => { root.move-down(); }
+        Rectangle {
+            width: root.can-reorder ? 58px : 0px;
+            visible: root.can-reorder;
+            HorizontalLayout {
+                spacing: 6px;
+                up := IconButton {
+                    glyph: Icons.up;
+                    tooltip: @tr("Subir");
+                    accessible-description: root.item.name;
+                    size: 26px;
+                    enabled: root.item.can-move-up;
+                    clicked => { root.moved(-1); }
+                }
+                down := IconButton {
+                    glyph: Icons.down;
+                    tooltip: @tr("Bajar");
+                    accessible-description: root.item.name;
+                    size: 26px;
+                    enabled: root.item.can-move-down;
+                    clicked => { root.moved(1); }
+                }
+            }
         }
     }
 }
@@ -194,6 +228,16 @@ export component SettingsWindow inherits Window {
     callback clear-secret(int);
     callback restore-field(int);
     callback save-service();
+
+    private property <string> service-focus-id;
+    private property <ServiceFocus> service-focus-action;
+    private property <int> service-focus-request;
+
+    function keep-service-focused(id: string, action: ServiceFocus) {
+        root.service-focus-id = id;
+        root.service-focus-action = action;
+        root.service-focus-request += 1;
+    }
 
     // Atajos
     in property <[ShortcutRow]> shortcuts;
@@ -264,6 +308,7 @@ export component SettingsWindow inherits Window {
                     ComboBox {
                         model: root.language-names;
                         current-index <=> root.target-index;
+                        accessible-label: @tr("Idioma de destino");
                     }
                     Hint { text: @tr("Idioma al que se traduce por defecto."); }
                 }
@@ -273,6 +318,7 @@ export component SettingsWindow inherits Window {
                     ComboBox {
                         model: root.language-names;
                         current-index <=> root.alternate-index;
+                        accessible-label: @tr("Idioma alternativo");
                     }
                     Hint { text: @tr("Se usa cuando el texto ya está en el idioma de destino."); }
                 }
@@ -284,6 +330,7 @@ export component SettingsWindow inherits Window {
                         // igual en cualquier idioma de la interfaz, por eso no llevan @tr.
                         model: [@tr("Según Windows"), "Español", "English"];
                         current-index <=> root.ui-language-index;
+                        accessible-label: @tr("Idioma de la interfaz");
                     }
                     Hint { text: @tr("«Según Windows» usa el español si Windows está en español y, si no, el inglés."); }
                 }
@@ -293,6 +340,7 @@ export component SettingsWindow inherits Window {
                     ComboBox {
                         model: root.theme-names;
                         current-index <=> root.theme-index;
+                        accessible-label: @tr("Tema");
                     }
                 }
                 VerticalLayout {
@@ -301,6 +349,7 @@ export component SettingsWindow inherits Window {
                     ComboBox {
                         model: root.voice-names;
                         current-index <=> root.voice-index;
+                        accessible-label: @tr("Voz para leer en voz alta");
                     }
                     Hint { text: @tr("Si la voz elegida falla, se usa la de Windows."); }
                 }
@@ -336,7 +385,8 @@ export component SettingsWindow inherits Window {
                 padding: 16px;
                 spacing: 8px;
                 SectionTitle { text: @tr("Servicios"); }
-                Hint { text: @tr("Activa los que quieras comparar. Las tarjetas salen en el orden de esta lista."); }
+                Hint { text: @tr("La activación y el orden de las tarjetas se guardan al instante."); }
+                Hint { text: @tr("Selecciona el nombre de un servicio para configurarlo."); }
                 ScrollView {
                     vertical-stretch: 1;
                     content-height: list.preferred-height;
@@ -345,10 +395,17 @@ export component SettingsWindow inherits Window {
                         alignment: start;
                         for service[index] in root.services: ServiceListItem {
                             item: service;
+                            focus-request: service.id == root.service-focus-id ? root.service-focus-request : 0;
+                            focus-action: root.service-focus-action;
                             selected => { root.select-service(index); }
-                            toggled(on) => { root.toggle-service(index, on); }
-                            move-up => { root.move-service(index, -1); }
-                            move-down => { root.move-service(index, 1); }
+                            toggled(on) => {
+                                root.keep-service-focused(service.id, ServiceFocus.activation);
+                                root.toggle-service(index, on);
+                            }
+                            moved(delta) => {
+                                root.keep-service-focused(service.id, delta < 0 ? ServiceFocus.move-up : ServiceFocus.move-down);
+                                root.move-service(index, delta);
+                            }
                         }
                     }
                 }
@@ -366,6 +423,9 @@ export component SettingsWindow inherits Window {
                     }
                     if root.has-selected-service: SectionTitle { text: root.service-title; }
                     if root.has-selected-service && root.service-note != "": Hint { text: root.service-note; }
+                    if root.has-selected-service && root.fields.length > 0: Hint {
+                        text: @tr("Los cambios del formulario se aplican al pulsar «Guardar».");
+                    }
                     if root.has-selected-service && root.fields.length == 0: Hint {
                         text: @tr("Este servicio no necesita configuración.");
                     }
@@ -376,7 +436,7 @@ export component SettingsWindow inherits Window {
                             FieldLabel { text: field.required ? field.label + " *" : field.label; }
                             if field.kind == FormFieldKind.secret && field.has-secret: Text {
                                 text: @tr("Guardada");
-                                font-size: 11px;
+                                font-size: 12px;
                                 font-weight: 600;
                                 color: Theme.accent;
                                 vertical-alignment: center;
@@ -403,6 +463,9 @@ export component SettingsWindow inherits Window {
                                 danger: true;
                                 clicked => { root.clear-secret(index); }
                             }
+                        }
+                        if field.kind == FormFieldKind.secret && field.has-secret: Hint {
+                            text: @tr("Borrar una clave tiene efecto inmediato.");
                         }
                         if field.kind == FormFieldKind.select: ComboBox {
                             model: field.options;
