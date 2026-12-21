@@ -173,6 +173,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> theme-index;
     in-out property <int> voice-index;
     in-out property <string> proxy-text;
+    in-out property <bool> check-updates;
     in property <string> general-message;
     in property <bool> general-message-is-error;
     callback save-general();
@@ -313,6 +314,14 @@ export component SettingsWindow inherits Window {
                         accessible-label: @tr("Proxy");
                     }
                     Hint { text: @tr("Vacío = sin proxy. Formatos: http://, https:// o socks5://. Se usa en todos los servicios de traducción; sin usuario ni clave."); }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    Switch {
+                        text: @tr("Buscar actualizaciones automáticamente");
+                        checked <=> root.check-updates;
+                    }
+                    Hint { text: @tr("Se busca al abrir tikray. La versión nueva se descarga en segundo plano y se instala al cerrar tikray."); }
                 }
                 if root.general-message != "": Message {
                     text: root.general-message;

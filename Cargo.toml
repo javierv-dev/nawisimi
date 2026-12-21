@@ -40,6 +40,8 @@ wiremock = "0.6"
 slint = "1.19"
 slint-build = "1.19"
 windows = "0.101"
+# Instalación y actualizaciones (src/updates.rs). La versión de `vpk` en release.yml debe ser la misma.
+velopack = "1.2.161"
 
 # Lints comunes. Cada crate los hereda con `[lints] workspace = true`.
 [workspace.lints.rust]

@@ -1,0 +1,4 @@
+# Runtime de C estático: el exe no depende de VCRUNTIME140.dll, que un Windows recién instalado
+# puede no tener (decisión 0009).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

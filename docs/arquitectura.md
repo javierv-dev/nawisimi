@@ -72,6 +72,7 @@ tikray/
     │       ├── app.rs               # raíz de composición: crea y conecta todo
     │       ├── registry.rs          # lista de proveedores compilados
     │       ├── i18n.rs              # idioma de la interfaz y traducción de los textos de Rust
+    │       ├── updates.rs           # actualizaciones con Velopack (decisión 0009)
     │       ├── tray.rs
     │       └── views/               # controladores de cada ventana
     │           ├── main_window.rs
@@ -264,6 +265,16 @@ El español es el idioma base y el inglés una traducción; el detalle y los mot
 - **Mensajes de los proveedores:** los crates de proveedores escriben sus errores en español; la interfaz los busca en el `.po` (sección «Mensajes de los proveedores y del sistema»). Los que llevan un dato en medio (`el servicio no devolvió JSON válido (línea {}, columna {})`) se reconocen por plantilla (`PROVIDER_TEMPLATES` en `i18n.rs`) y conservan el dato. Lo que escribe el servicio o el sistema se muestra sin traducir.
 - **Control:** una prueba (`i18n/tests.rs`) revisa que cada `@tr` y cada `tr("…")` tenga traducción y que el `.po` no tenga frases sobrantes.
 
+## Actualizaciones
+
+Solo las conoce el binario (`updates.rs`); el detalle y los motivos están en la [decisión 0009](decisiones/0009-actualizaciones-con-velopack.md).
+
+- **Arranque:** `updates::init()` (`VelopackApp::build().run()`) es lo primero de `main`, antes del log: cuando Velopack instala o actualiza lanza la app con argumentos especiales y el proceso debe terminar ahí.
+- **Búsqueda:** `updates::start` lanza un hilo de fondo (no tokio) si `check_updates` está activo en `config.toml` (por defecto sí). Consulta GitHub Releases sin prerelease y descarga la versión nueva. Si tikray no está instalada con Velopack (`cargo run`) no hace nada.
+- **Aviso:** al terminar la descarga, `views::about::set_update` muestra en Configuración › Acerca de «La versión X se instalará al cerrar tikray.»
+- **Instalación:** al salir del bucle de eventos, `updates::apply_on_exit` llama a `wait_exit_then_apply_updates` (sin reiniciar, sin ventanas): el actualizador de Velopack espera a que el proceso termine e instala. Los errores solo van al log.
+- **Publicación:** `.github/workflows/release.yml` corre al subir un tag `vX.Y.Z` y publica con `vpk`.
+
 ## Datos en disco
 
 | Qué | Dónde |
@@ -292,7 +303,7 @@ El español es el idioma base y el inglés una traducción; el detalle y los mot
 | `tikray-storage` | SQLite en memoria y un directorio temporal para el TOML |
 | `tikray-platform-windows` | Mayormente pruebas manuales en Windows 11 |
 
-CI en GitHub Actions sobre `windows-latest`: `cargo fmt --check`, `cargo clippy -- -D warnings` y `cargo test`.
+CI en GitHub Actions sobre `windows-latest`: `cargo fmt --check`, `cargo clippy -- -D warnings` y `cargo test`. Los releases se publican aparte, con `release.yml`.
 
 ## Convenciones
 

@@ -11,6 +11,19 @@ use crate::ui::AboutWindow;
 thread_local! {
     // Una sola ventana: abrirla de nuevo la trae al frente.
     static VIEW: RefCell<Option<Rc<AboutWindow>>> = const { RefCell::new(None) };
+    // Versión ya descargada que se instalará al cerrar tikray. Se guarda aquí y no solo en la
+    // ventana porque el aviso puede llegar antes de que alguien abra «Acerca de».
+    static UPDATE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Registra (o borra, con `None`) la versión descargada y la muestra si la ventana está abierta.
+/// Hilo de la UI.
+pub fn set_update(version: Option<String>) {
+    UPDATE.with(|cell| cell.borrow_mut().clone_from(&version));
+    let window = VIEW.with(|cell| cell.borrow().clone());
+    if let Some(window) = window {
+        window.set_update_version(version.unwrap_or_default().into());
+    }
 }
 
 /// Abre la ventana «Acerca de» (o la trae al frente si ya está abierta).
@@ -49,6 +62,11 @@ fn create() -> Result<AboutWindow, slint::PlatformError> {
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_license(env!("CARGO_PKG_LICENSE").into());
     window.set_repository(repository().unwrap_or_default().into());
+    window.set_update_version(
+        UPDATE
+            .with(|cell| cell.borrow().clone().unwrap_or_default())
+            .into(),
+    );
     Ok(window)
 }
 

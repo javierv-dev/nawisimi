@@ -28,6 +28,14 @@ En desarrollo inicial. Todavía no hay una versión usable.
 
 Antes de cada commit: formato, lints y pruebas sin errores.
 
+## Publicar una versión
+
+1. Sube `version` en `[workspace.package]` de `Cargo.toml`, ejecuta `cargo check` (actualiza `Cargo.lock`) y haz commit de los dos archivos.
+2. Crea el tag con la misma versión: `git tag vX.Y.Z`.
+3. Súbelo: `git push origin vX.Y.Z`.
+
+`.github/workflows/release.yml` compila, empaqueta con [Velopack](https://velopack.io) y publica el release en GitHub; falla si el tag y `Cargo.toml` no coinciden. Las instalaciones existentes descargan la versión nueva y la instalan al cerrar tikray ([decisión 0009](docs/decisiones/0009-actualizaciones-con-velopack.md)).
+
 ## Documentación
 
 - [Arquitectura](docs/arquitectura.md): crates, carpetas, flujo de datos e hilos.

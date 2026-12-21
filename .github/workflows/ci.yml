@@ -1,5 +1,5 @@
 # Revisa cada push y pull request: formato, lints y pruebas.
-# No genera binarios; los releases con Velopack llegan en el hito de distribución.
+# No genera binarios; los releases con Velopack los publica release.yml al subir un tag vX.Y.Z.
 name: CI
 
 on:

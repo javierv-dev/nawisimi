@@ -1,0 +1,101 @@
+# Publica una versión al subir un tag `vX.Y.Z`: compila en release, empaqueta con Velopack
+# (instalador, paquete completo y delta) y lo sube a GitHub Releases. Decisión 0009.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# `vpk upload github` crea el release y sube los archivos.
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Misma versión que la crate `velopack` de Cargo.toml: el formato de los paquetes y el del
+  # actualizador de la app deben coincidir.
+  VPK_VERSION: 1.2.161
+  REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+  # Por una variable de entorno y no pegado en los scripts: así el nombre del tag nunca se
+  # interpreta como código.
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # El tag manda, pero Cargo.toml tiene que decir lo mismo: la app muestra y compara la versión
+      # de Cargo.toml, y Velopack la del paquete. Si difieren, la app se "actualizaría" sin fin.
+      - name: Versión del tag
+        id: version
+        shell: pwsh
+        run: |
+          $tag = $env:TAG
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') {
+            throw "El tag '$tag' no tiene la forma vX.Y.Z (ni vX.Y.Z-prerelease)."
+          }
+          $version = $Matches[1]
+          $cargo = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'tikray' | ForEach-Object version
+          if ($cargo -ne $version) {
+            throw "El tag dice $version y Cargo.toml dice $cargo. Sube la versión en Cargo.toml y vuelve a crear el tag."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          # Un tag con sufijo (v1.0.0-beta.1) se publica como prerelease.
+          "prerelease=$($version.Contains('-'))" >> $env:GITHUB_OUTPUT
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compila en release
+        run: cargo build --release --locked -p tikray
+
+      - name: Instala vpk
+        run: dotnet tool install --global vpk --version $env:VPK_VERSION
+
+      # Baja el release anterior para que `vpk pack` genere el delta. En el primer release no hay
+      # nada que bajar y el comando falla: no es un error.
+      - name: Descarga el release anterior
+        shell: pwsh
+        run: |
+          vpk download github --repoUrl $env:REPO_URL --outputDir Releases
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::No se pudo bajar un release anterior; se publica sin delta."
+            $global:LASTEXITCODE = 0
+          }
+
+      # packDir solo lleva lo que se instala: el exe. `vpk` lo copia a %LOCALAPPDATA%\tikray.
+      - name: Empaqueta
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\tikray.exe dist\
+          vpk pack `
+            --packId tikray `
+            --packVersion '${{ steps.version.outputs.version }}' `
+            --packDir dist `
+            --mainExe tikray.exe `
+            --packTitle tikray `
+            --outputDir Releases
+          if ($LASTEXITCODE -ne 0) { throw "vpk pack falló ($LASTEXITCODE)" }
+
+      # El token con permiso de escritura solo llega a este paso, no a la compilación ni a las
+      # dependencias. `vpk` lo lee de VPK_TOKEN.
+      - name: Sube a GitHub Releases
+        shell: pwsh
+        env:
+          VPK_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $extra = @()
+          if ('${{ steps.version.outputs.prerelease }}' -eq 'True') { $extra += '--pre' }
+          vpk upload github `
+            --repoUrl $env:REPO_URL `
+            --outputDir Releases `
+            --tag $env:TAG `
+            --releaseName 'tikray ${{ steps.version.outputs.version }}' `
+            --publish `
+            @extra
+          if ($LASTEXITCODE -ne 0) { throw "vpk upload falló ($LASTEXITCODE)" }

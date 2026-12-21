@@ -7,6 +7,7 @@ mod i18n;
 mod logging;
 mod registry;
 mod tray;
+mod updates;
 mod views;
 
 use std::time::Duration;
@@ -27,8 +28,12 @@ mod ui {
 use ui::{CaptureOverlay, MainWindow, Notice, TrayIcon};
 
 fn main() -> Result<(), slint::PlatformError> {
-    // Lo primero, para que cualquier fallo de arranque quede en el log. El guardián vive hasta
-    // salir: al soltarse vuelca a disco los últimos mensajes.
+    // Antes que todo, incluso que el log: cuando Velopack instala, actualiza o desinstala lanza la
+    // app con argumentos especiales, y en esos casos debe hacer su trabajo y terminar aquí.
+    updates::init();
+
+    // Después de eso, lo primero: que cualquier fallo de arranque quede en el log. El guardián vive
+    // hasta salir: al soltarse vuelca a disco los últimos mensajes.
     let _log_guard = logging::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "tikray arrancó");
 
@@ -105,7 +110,13 @@ fn main() -> Result<(), slint::PlatformError> {
         main_window.run_focus_probe(delay);
     }
 
+    // Con el bucle de eventos ya a punto de arrancar: el aviso de una actualización descargada
+    // se entrega por él.
+    updates::start(&app::core().config());
+
     let result = slint::run_event_loop_until_quit();
+    // Si se descargó una actualización, el instalador espera a que este proceso termine.
+    updates::apply_on_exit();
     tracing::info!("tikray salió");
     result
 }

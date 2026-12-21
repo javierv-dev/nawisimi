@@ -935,6 +935,7 @@ impl SettingsView {
         self.ui.set_voice_index(voice);
         self.ui
             .set_proxy_text(config.proxy.as_deref().unwrap_or_default().into());
+        self.ui.set_check_updates(config.check_updates);
         self.ui.set_general_message("".into());
     }
 
@@ -958,6 +959,7 @@ impl SettingsView {
             .and_then(|index| UI_LANGUAGES.get(index))
             .copied()
             .unwrap_or(UiLanguage::System);
+        let check_updates = self.ui.get_check_updates();
         let voices = registry::tts_descriptors();
         let voice = usize::try_from(self.ui.get_voice_index())
             .ok()
@@ -971,6 +973,7 @@ impl SettingsView {
             config.ui_lang = ui_lang;
             config.tts_provider = voice.to_owned();
             config.proxy = proxy;
+            config.check_updates = check_updates;
         });
         match result {
             Ok(()) => {

@@ -60,6 +60,9 @@ pub struct AppConfig {
     pub theme: ThemeMode,
     /// Idioma de la interfaz. `system` lo decide Windows al arrancar.
     pub ui_lang: UiLanguage,
+    /// Buscar versiones nuevas al arrancar y descargarlas en segundo plano (se instalan al cerrar
+    /// la app). Si falta en el archivo, vale `true`: una config anterior a este ajuste no cambia.
+    pub check_updates: bool,
     /// Valores no secretos por proveedor: `[provider_settings.openai-compat]`. Los campos
     /// `Secret` del esquema nunca llegan aquí (ver `secrets::save_settings`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -79,6 +82,7 @@ impl fmt::Debug for AppConfig {
             .field("tts_provider", &self.tts_provider)
             .field("theme", &self.theme)
             .field("ui_lang", &self.ui_lang)
+            .field("check_updates", &self.check_updates)
             .field("provider_settings", &self.provider_settings)
             .finish()
     }
@@ -97,6 +101,7 @@ impl Default for AppConfig {
             tts_provider: "edge-tts".to_owned(),
             theme: ThemeMode::System,
             ui_lang: UiLanguage::System,
+            check_updates: true,
             provider_settings: BTreeMap::new(),
         }
     }
@@ -404,6 +409,7 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
     let tts_provider: Option<String> = take(&mut table, "tts_provider", "tts_provider", warnings);
     let theme: Option<ThemeMode> = take(&mut table, "theme", "theme", warnings);
     let ui_lang: Option<UiLanguage> = take(&mut table, "ui_lang", "ui_lang", warnings);
+    let check_updates: Option<bool> = take(&mut table, "check_updates", "check_updates", warnings);
 
     let shortcuts = match table.remove("shortcuts") {
         Some(Value::Table(shortcuts)) => parse_shortcuts(shortcuts, warnings),
@@ -462,6 +468,7 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
             .unwrap_or(defaults.tts_provider),
         theme: theme.unwrap_or(defaults.theme),
         ui_lang: ui_lang.unwrap_or(defaults.ui_lang),
+        check_updates: check_updates.unwrap_or(defaults.check_updates),
         provider_settings,
     }
 }
@@ -569,6 +576,7 @@ mod tests {
             tts_provider: "windows-speech".into(),
             theme: ThemeMode::Dark,
             ui_lang: UiLanguage::English,
+            check_updates: false,
             provider_settings: BTreeMap::new(),
         };
         config.provider_settings.insert(
@@ -603,6 +611,7 @@ mod tests {
         assert!(text.contains("target_lang = \"ja\""), "{text}");
         assert!(text.contains("alternate_lang = \"zh-Hant\""), "{text}");
         assert!(text.contains("ui_lang = \"en\""), "{text}");
+        assert!(text.contains("check_updates = false"), "{text}");
         assert!(text.contains("[shortcuts]"), "{text}");
         assert!(text.contains("[provider_settings.openai-compat]"), "{text}");
         assert!(text.contains("stream = false"), "{text}");
@@ -671,6 +680,28 @@ mod tests {
             let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
             assert_eq!(keys, ["ui_lang"], "{text}");
         }
+    }
+
+    #[test]
+    fn update_check_is_on_by_default_and_can_be_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert!(AppConfig::default().check_updates);
+        // Un archivo de una versión anterior, sin la clave: queda activado y no avisa.
+        fs::write(&path, "target_lang = \"fr\"\n").unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert!(loaded.config.check_updates);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+
+        fs::write(&path, "check_updates = false\n").unwrap();
+        assert!(!load(&path).unwrap().check_updates);
+
+        // Un valor del tipo equivocado cae en el de por defecto, con aviso.
+        fs::write(&path, "check_updates = \"no\"\n").unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert!(loaded.config.check_updates);
+        let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["check_updates"]);
     }
 
     #[test]
