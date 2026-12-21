@@ -39,9 +39,9 @@ tikray-providers  tikray-providers  tikray-platform  tikray-storage
 | `tikray-core` | Tipos del dominio, contratos de proveedores, esquema de configuración y orquestador que consulta a los proveedores en paralelo | tokio (sync), tokio-util (cancelación), serde, thiserror, async-trait, whichlang (detección de idioma) |
 | `tikray-providers` | Proveedores oficiales: DeepL y uno compatible con OpenAI (con streaming SSE) | reqwest (rustls, stream), serde_json |
 | `tikray-providers-unofficial` | Proveedores no oficiales: Google web, Microsoft Edge, Edge TTS. Su protocolo cambia sin aviso: cada módulo dice de dónde sale y tiene una prueba `#[ignore]` contra el servicio real | reqwest, tokio-tungstenite (WebSocket de Edge TTS), uuid |
-| `tikray-platform-windows` | Atajos globales, texto seleccionado, captura de pantalla, portapapeles (y escucha de sus cambios), instancia única, OCR y voz de Windows, reproducción de audio | windows (windows-rs), tokio (`spawn_blocking`) |
+| `tikray-platform-windows` | Atajos globales, texto seleccionado, captura de pantalla, portapapeles (y escucha de sus cambios), instancia única, OCR y voz de Windows, reproducción de audio, idioma de la interfaz de Windows | windows (windows-rs), tokio (`spawn_blocking`) |
 | `tikray-storage` | Configuración en TOML, API keys en el Administrador de credenciales, historial en SQLite | toml, serde, rusqlite, keyring, directories, tempfile (guardado atómico) |
-| `tikray` | Interfaz en Slint, ventanas, bandeja, raíz de composición, actualizaciones, logging | slint, slint-build, tokio (runtime), velopack, tracing, anyhow |
+| `tikray` | Interfaz en Slint, ventanas, bandeja, raíz de composición, actualizaciones, logging, traducción de la interfaz | slint, slint-build, tokio (runtime), velopack, tracing, anyhow |
 
 ## Estructura de carpetas
 
@@ -58,7 +58,9 @@ tikray/
 └── crates/
     ├── tikray/                      # binario
     │   ├── Cargo.toml
-    │   ├── build.rs                 # compila ui/*.slint con slint-build
+    │   ├── build.rs                 # compila ui/*.slint con slint-build e incrusta lang/
+    │   ├── lang/
+    │   │   └── en/LC_MESSAGES/tikray.po  # traducción al inglés (decisión 0008)
     │   ├── ui/
     │   │   ├── main-window.slint    # entrada de texto y resultados por servicio
     │   │   ├── capture-overlay.slint
@@ -69,6 +71,7 @@ tikray/
     │       ├── main.rs              # Velopack, logging, runtime de tokio, arranque
     │       ├── app.rs               # raíz de composición: crea y conecta todo
     │       ├── registry.rs          # lista de proveedores compilados
+    │       ├── i18n.rs              # idioma de la interfaz y traducción de los textos de Rust
     │       ├── tray.rs
     │       └── views/               # controladores de cada ventana
     │           ├── main_window.rs
@@ -105,6 +108,7 @@ tikray/
     │       ├── selection.rs         # UI Automation, con Ctrl+C como respaldo
     │       ├── capture.rs
     │       ├── clipboard.rs
+    │       ├── locale.rs            # idioma de la interfaz de Windows
     │       ├── single_instance.rs
     │       ├── ocr.rs               # Windows.Media.Ocr como OcrProvider
     │       ├── speech.rs            # SpeechSynthesizer como TtsProvider
@@ -246,6 +250,19 @@ El OCR sigue el mismo camino: el atajo abre `capture-overlay`, el usuario elige 
 ## Proxy
 
 Hay un solo proxy, global: `AppConfig.proxy`. La app lo pasa a cada proveedor de traducción (oficiales y no oficiales) como el valor `proxy_url` de sus `SettingsValues` antes de `build`; no es un campo de ningún esquema, así que nunca se guarda por proveedor ni aparece en la ventana de configuración. Admite `http://`, `https://` y `socks5://` (feature `socks` de reqwest). Las conexiones a `localhost` no pasan por el proxy (Ollama, LM Studio). El usuario y la clave del proxy no van en el `config.toml`: la clave irá en el Administrador de credenciales (proveedor `proxy`, clave `password`). El WebSocket de Edge TTS todavía no usa el proxy.
+
+## Idioma de la interfaz
+
+El español es el idioma base y el inglés una traducción; el detalle y los motivos están en la [decisión 0008](decisiones/0008-traducciones-de-la-interfaz.md).
+
+- **Textos de Slint:** `@tr("frase en español")`. `build.rs` incrusta `lang/*/LC_MESSAGES/tikray.po` en el ejecutable, sin contexto por defecto.
+- **Textos de Rust:** `i18n::tr` y `i18n::tr_args` (con `{}`) buscan la misma frase en ese `.po`, incrustado con `include_str!`. Si no hay traducción, o el idioma es el español, devuelven la frase tal cual. Los mensajes de los logs no se traducen.
+- **Elección:** `ui_lang` en `config.toml` vale `system` (por defecto), `es` o `en`. Con `system`, español si el idioma de la interfaz de Windows es español (`tikray-platform-windows::locale`) y, si no, inglés.
+- **Arranque y cambios:** `main.rs` llama a `i18n::apply` justo después de crear la primera ventana (Slint no acepta el idioma antes). Al guardar Configuración › General se vuelve a llamar y las vistas abiertas reescriben sus textos de Rust (`views::language_changed`).
+- **Nombres de idiomas:** en inglés salen de `Lang::english_name` (con «Chinese (Simplified)» y «Chinese (Traditional)» para que la lista siga en orden alfabético); el orden de los selectores cambia con el idioma de la interfaz.
+- **Etiquetas de los proveedores:** el esquema las declara en inglés; con la interfaz en español se traducen con una tabla de `views/settings.rs` y en inglés se muestran tal cual.
+- **Mensajes de los proveedores:** los crates de proveedores escriben sus errores en español; la interfaz los busca en el `.po` (sección «Mensajes de los proveedores y del sistema»). Los que llevan un dato en medio (`el servicio no devolvió JSON válido (línea {}, columna {})`) se reconocen por plantilla (`PROVIDER_TEMPLATES` en `i18n.rs`) y conservan el dato. Lo que escribe el servicio o el sistema se muestra sin traducir.
+- **Control:** una prueba (`i18n/tests.rs`) revisa que cada `@tr` y cada `tr("…")` tenga traducción y que el `.po` no tenga frases sobrantes.
 
 ## Datos en disco
 

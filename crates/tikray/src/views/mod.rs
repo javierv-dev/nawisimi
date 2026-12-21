@@ -27,6 +27,15 @@ pub fn is_dark() -> bool {
     }
 }
 
+/// Cambió el idioma de la interfaz: vuelve a escribir los textos que arma Rust en las ventanas
+/// abiertas (los de Slint se actualizan solos). La ventana de configuración se encarga de los
+/// suyos y la principal se pone al día con `main_window::config_changed`, que quien guarda ya
+/// llama. Hilo de la UI.
+pub fn language_changed() {
+    history::refresh_language();
+    crate::hotkeys::refresh_warning();
+}
+
 /// Centra una ventana en el monitor del cursor. Solo al abrirla: si ya está visible, el usuario
 /// pudo moverla. Antes de mostrarla por primera vez Slint aún no conoce su tamaño (0x0); en ese
 /// caso no hace nada y la vista vuelve a llamar después del primer `show`.

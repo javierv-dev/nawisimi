@@ -14,6 +14,7 @@ use tikray_platform_windows::selection::{self, Method};
 
 use crate::Notice;
 use crate::app;
+use crate::i18n::{tr, tr_args};
 use crate::views::capture_overlay::CaptureOverlayView;
 use crate::views::main_window::MainWindowView;
 
@@ -23,6 +24,8 @@ thread_local! {
     // La escucha vive aquí: soltarla libera los atajos, y `reload` lo hace antes de registrar los
     // nuevos.
     static LISTENER: RefCell<Option<HotkeyListener>> = const { RefCell::new(None) };
+    // Lo que falló en el último registro: el aviso se vuelve a escribir si cambia el idioma.
+    static LAST_FAILURES: RefCell<(Vec<HotkeyError>, bool)> = const { RefCell::new((Vec::new(), false)) };
 }
 
 pub struct Views {
@@ -115,16 +118,32 @@ fn apply() -> Unregistered {
     if let Some(error) = &listener_error {
         tracing::warn!("{error}");
     }
-    let warning = warning_text(&failures, listener_error.is_some());
+    let listener_failed = listener_error.is_some();
+    let unregistered = Unregistered {
+        shortcuts: failures.iter().filter_map(failed_shortcut).collect(),
+        listener_failed,
+    };
+    LAST_FAILURES.with(|cell| *cell.borrow_mut() = (failures, listener_failed));
+    show_warning();
+    unregistered
+}
+
+/// Vuelve a escribir el aviso de la ventana principal, por ejemplo tras cambiar el idioma de la
+/// interfaz. Hilo de la UI.
+pub fn refresh_warning() {
+    show_warning();
+}
+
+fn show_warning() {
+    let warning = LAST_FAILURES.with(|cell| {
+        let (failures, listener_failed) = &*cell.borrow();
+        warning_text(failures, *listener_failed)
+    });
     VIEWS.with(|cell| {
         if let Some(views) = cell.borrow().as_ref() {
             views.main.set_shortcut_warning(&warning);
         }
     });
-    Unregistered {
-        shortcuts: failures.iter().filter_map(failed_shortcut).collect(),
-        listener_failed: listener_error.is_some(),
-    }
 }
 
 /// Texto del atajo que falló; `None` si el error no es de un atajo en particular.
@@ -139,7 +158,9 @@ fn failed_shortcut(failure: &HotkeyError) -> Option<String> {
 /// Mensaje para la ventana principal; vacío si todo se registró bien.
 fn warning_text(failures: &[HotkeyError], listener_failed: bool) -> String {
     if listener_failed {
-        return "No se pudo iniciar la escucha de atajos. Reinicia tikray; si sigue igual, revisa la configuración.".to_owned();
+        return tr(
+            "No se pudo iniciar la escucha de atajos. Reinicia tikray; si sigue igual, revisa la configuración.",
+        );
     }
     let names: Vec<&str> = failures
         .iter()
@@ -151,12 +172,13 @@ fn warning_text(failures: &[HotkeyError], listener_failed: bool) -> String {
         .collect();
     match names.as_slice() {
         [] => String::new(),
-        [one] => format!(
-            "No se pudo registrar el atajo {one}: otra aplicación lo usa o no es válido. Cámbialo en la configuración."
+        [one] => tr_args(
+            "No se pudo registrar el atajo {}: otra aplicación lo usa o no es válido. Cámbialo en la configuración.",
+            &[one],
         ),
-        many => format!(
+        many => tr_args(
             "No se pudieron registrar los atajos {}: otra aplicación los usa o no son válidos. Cámbialos en la configuración.",
-            many.join(", ")
+            &[&many.join(", ")],
         ),
     }
 }
@@ -342,5 +364,21 @@ mod tests {
         let message = warning_text(&two, false);
         assert!(message.contains("Alt+T, Zeta"));
         assert!(!warning_text(&[], true).is_empty());
+    }
+
+    #[test]
+    fn the_warning_follows_the_interface_language() {
+        let failures = [
+            HotkeyError::Invalid("Zeta".into()),
+            HotkeyError::Invalid("Ctrl+".into()),
+        ];
+        crate::i18n::with_lang(crate::i18n::UiLang::English, || {
+            assert!(
+                warning_text(&failures[..1], false)
+                    .starts_with("Couldn't register the shortcut Zeta:")
+            );
+            assert!(warning_text(&failures, false).contains("shortcuts Zeta, Ctrl+:"));
+            assert!(warning_text(&[], true).starts_with("Couldn't start listening"));
+        });
     }
 }

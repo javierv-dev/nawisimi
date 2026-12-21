@@ -64,6 +64,8 @@ Las traducciones usan gettext (el sistema de Slint): lo que va en `@tr("…")` e
 | Si la misma frase significa cosas distintas según el lugar, se agrega un contexto antes de `=>` | `@tr("Archivo" => "Abrir")` | Dos `@tr("Abrir")` con sentidos distintos |
 | Una frase repetida se escribe igual en todos lados, para que se traduzca una sola vez | `@tr("Guardar")` en todas las ventanas | `@tr("Guardar")` y `@tr("Guardar.")` |
 
+Los textos que arma Rust siguen las mismas reglas con `i18n::tr("…")` y `i18n::tr_args("… {}", &[&dato])`; los mensajes de los logs no se traducen.
+
 Cambiar una frase en español cambia su clave: la traducción al inglés queda marcada como pendiente hasta revisarla.
 
 ## Datos

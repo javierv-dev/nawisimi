@@ -287,13 +287,14 @@ impl AppCore {
                 if let Err(error) = &outcome {
                     tracing::warn!(kind = error_kind(error), "no se pudo leer en voz alta");
                 }
-                on_done(outcome.map_err(|error| error.to_string()));
+                on_done(outcome.map_err(|error| crate::i18n::error_text(&error)));
             }
         });
     }
 
     /// Guarda una traducción en el historial, sin bloquear. `results` va en el orden de las
-    /// tarjetas: `Ok(texto)` o `Err(mensaje)`.
+    /// tarjetas: `Ok(texto)` o `Err(mensaje)`. El mensaje de un error se guarda tal como se mostró,
+    /// en el idioma de la interfaz de ese momento: no se vuelve a traducir si el idioma cambia.
     pub fn record_history(
         &self,
         source_text: String,
@@ -314,6 +315,7 @@ impl AppCore {
                     provider_id,
                     outcome: match result {
                         Ok(text) => HistoryOutcome::Translation(text),
+                        // En el idioma en que se mostró; ver la nota de arriba.
                         Err(message) => HistoryOutcome::Failed(message),
                     },
                 })

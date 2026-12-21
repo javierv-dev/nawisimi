@@ -58,6 +58,8 @@ pub struct AppConfig {
     /// Id del proveedor de voz para "Leer" (`edge-tts`, `windows-speech`).
     pub tts_provider: String,
     pub theme: ThemeMode,
+    /// Idioma de la interfaz. `system` lo decide Windows al arrancar.
+    pub ui_lang: UiLanguage,
     /// Valores no secretos por proveedor: `[provider_settings.openai-compat]`. Los campos
     /// `Secret` del esquema nunca llegan aquí (ver `secrets::save_settings`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -76,6 +78,7 @@ impl fmt::Debug for AppConfig {
             .field("shortcuts", &self.shortcuts)
             .field("tts_provider", &self.tts_provider)
             .field("theme", &self.theme)
+            .field("ui_lang", &self.ui_lang)
             .field("provider_settings", &self.provider_settings)
             .finish()
     }
@@ -93,6 +96,7 @@ impl Default for AppConfig {
             shortcuts: Shortcuts::default(),
             tts_provider: "edge-tts".to_owned(),
             theme: ThemeMode::System,
+            ui_lang: UiLanguage::System,
             provider_settings: BTreeMap::new(),
         }
     }
@@ -115,6 +119,20 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
+}
+
+/// Idioma de la interfaz que elige el usuario. Los textos de la app están escritos en español y
+/// el inglés es una traducción: ver `docs/decisiones/0008-traducciones-de-la-interfaz.md`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiLanguage {
+    /// Español si Windows está en español y, si no, inglés. Lo resuelve la app, no este crate.
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "es")]
+    Spanish,
+    #[serde(rename = "en")]
+    English,
 }
 
 /// Atajos globales, en texto (`"Alt+Shift+T"`). Aquí solo se guardan: la validez la comprueba
@@ -385,6 +403,7 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
     let proxy: Option<String> = take(&mut table, "proxy", "proxy", warnings);
     let tts_provider: Option<String> = take(&mut table, "tts_provider", "tts_provider", warnings);
     let theme: Option<ThemeMode> = take(&mut table, "theme", "theme", warnings);
+    let ui_lang: Option<UiLanguage> = take(&mut table, "ui_lang", "ui_lang", warnings);
 
     let shortcuts = match table.remove("shortcuts") {
         Some(Value::Table(shortcuts)) => parse_shortcuts(shortcuts, warnings),
@@ -442,6 +461,7 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
             .filter(|id| is_valid_provider_id(id))
             .unwrap_or(defaults.tts_provider),
         theme: theme.unwrap_or(defaults.theme),
+        ui_lang: ui_lang.unwrap_or(defaults.ui_lang),
         provider_settings,
     }
 }
@@ -548,6 +568,7 @@ mod tests {
             },
             tts_provider: "windows-speech".into(),
             theme: ThemeMode::Dark,
+            ui_lang: UiLanguage::English,
             provider_settings: BTreeMap::new(),
         };
         config.provider_settings.insert(
@@ -581,6 +602,7 @@ mod tests {
         let text = toml::to_string_pretty(&sample()).unwrap();
         assert!(text.contains("target_lang = \"ja\""), "{text}");
         assert!(text.contains("alternate_lang = \"zh-Hant\""), "{text}");
+        assert!(text.contains("ui_lang = \"en\""), "{text}");
         assert!(text.contains("[shortcuts]"), "{text}");
         assert!(text.contains("[provider_settings.openai-compat]"), "{text}");
         assert!(text.contains("stream = false"), "{text}");
@@ -611,6 +633,44 @@ mod tests {
             config.shortcuts.ocr_capture,
             Shortcuts::default().ocr_capture
         );
+    }
+
+    #[test]
+    fn ui_language_is_system_by_default_and_reads_es_and_en() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(load(&path).unwrap().ui_lang, UiLanguage::System);
+        for (text, expected) in [
+            ("system", UiLanguage::System),
+            ("es", UiLanguage::Spanish),
+            ("en", UiLanguage::English),
+        ] {
+            fs::write(&path, format!("ui_lang = \"{text}\"\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.ui_lang, expected, "{text}");
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        }
+        // Un archivo sin la clave (versiones anteriores) tampoco avisa.
+        fs::write(&path, "target_lang = \"fr\"\n").unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert_eq!(loaded.config.ui_lang, UiLanguage::System);
+        assert!(loaded.warnings.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_ui_language_falls_back_to_system_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // Otro idioma que esta versión no traduce, y un valor del tipo equivocado.
+        for text in ["ui_lang = \"fr\"\n", "ui_lang = 3\n", "ui_lang = \"EN\"\n"] {
+            fs::write(&path, format!("target_lang = \"fr\"\n{text}")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.ui_lang, UiLanguage::System, "{text}");
+            // Lo demás se carga igual.
+            assert_eq!(loaded.config.target_lang, Lang::French);
+            let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+            assert_eq!(keys, ["ui_lang"], "{text}");
+        }
     }
 
     #[test]

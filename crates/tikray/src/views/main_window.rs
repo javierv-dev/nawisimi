@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::langs::{LANGS_BY_NAME, lang_name};
+use super::langs::{lang_name, lang_position, langs_in_order};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{
     Color, ComponentHandle, Model, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer,
@@ -17,13 +17,15 @@ use tikray_platform_windows::clipboard;
 use tikray_platform_windows::popup::{self, Rect};
 
 use crate::app::{self, BrokenProvider};
+use crate::i18n::{self, tr, tr_args};
 use crate::ui::{CardData, CardState, Theme};
 use crate::{MainWindow, Notice, registry, views};
 
 /// Primera entrada de la lista de origen: deja que la app detecte el idioma.
-const AUTO_LABEL: &str = "Detectar idioma";
-/// Mensaje de una tarjeta cuya traducción se cortó al ocultar la ventana.
-const CANCELLED: &str = "Traducción cancelada.";
+fn auto_label() -> String {
+    tr("Detectar idioma")
+}
+
 /// Largo máximo de la vista previa de una tarjeta colapsada (Slint recorta lo que no cabe).
 const PREVIEW_CHARS: usize = 200;
 /// Cuánto dura el ícono de «copiado».
@@ -45,6 +47,9 @@ struct CardRun {
     streamed: String,
     /// `None` mientras sigue en curso.
     outcome: Option<Result<String, String>>,
+    /// Se cortó al ocultar la ventana (su `outcome` es el aviso de «cancelada»): no cuenta como un
+    /// resultado para el historial.
+    cancelled: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -126,16 +131,6 @@ impl MainWindowView {
         VIEW.with(|cell| *cell.borrow_mut() = Rc::downgrade(&view));
 
         view.ui.set_cards(ModelRc::from(cards));
-        let target_names: Vec<SharedString> = LANGS_BY_NAME
-            .iter()
-            .map(|lang| lang_name(*lang).into())
-            .collect();
-        let mut source_names = vec![SharedString::from(AUTO_LABEL)];
-        source_names.extend(target_names.iter().cloned());
-        view.ui
-            .set_source_langs(ModelRc::new(VecModel::from(source_names)));
-        view.ui
-            .set_target_langs(ModelRc::new(VecModel::from(target_names)));
 
         bind!(&view, on_close_clicked, |v| v.hide());
         // La ventana principal se oculta antes de abrir otra, para que no queden solapadas.
@@ -341,8 +336,23 @@ impl MainWindowView {
     /// Tema, idiomas y tarjetas según la configuración actual.
     fn refresh_from_config(&self) {
         self.ui.global::<Theme>().set_dark(views::is_dark());
+        self.refresh_language_lists();
         self.refresh_languages();
         self.sync_cards();
+    }
+
+    /// Las listas de idiomas de los menús, con los nombres y el orden del idioma de la interfaz.
+    fn refresh_language_lists(&self) {
+        let target_names: Vec<SharedString> = langs_in_order()
+            .iter()
+            .map(|lang| lang_name(*lang).into())
+            .collect();
+        let mut source_names = vec![SharedString::from(auto_label())];
+        source_names.extend(target_names.iter().cloned());
+        self.ui
+            .set_source_langs(ModelRc::new(VecModel::from(source_names)));
+        self.ui
+            .set_target_langs(ModelRc::new(VecModel::from(target_names)));
     }
 
     /// Pone los idiomas de la cápsula de origen y de destino. El de origen se detecta mientras
@@ -355,9 +365,9 @@ impl MainWindowView {
             None => detect_for_ui(&self.ui.get_source_text()),
         };
         let (label, source_index) = match (fixed, detected) {
-            (Some(lang), _) => (lang_name(lang), lang_index(lang) + 1),
-            (None, Some(lang)) => (lang_name(lang), 0),
-            (None, None) => (AUTO_LABEL, 0),
+            (Some(lang), _) => (lang_name(lang).to_owned(), lang_position(lang) + 1),
+            (None, Some(lang)) => (lang_name(lang).to_owned(), 0),
+            (None, None) => (auto_label(), 0),
         };
         self.ui.set_source_label(label.into());
         self.ui.set_source_detected(detected.is_some());
@@ -373,7 +383,7 @@ impl MainWindowView {
             .set_target_label(lang_name(alternate.unwrap_or(target)).into());
         self.ui.set_target_is_alternate(alternate.is_some());
         self.ui
-            .set_target_index(i32::try_from(lang_index(target)).unwrap_or(0));
+            .set_target_index(i32::try_from(lang_position(target)).unwrap_or(0));
     }
 
     /// Ajusta las tarjetas a los servicios activos tras un cambio de configuración: si todavía no se
@@ -451,10 +461,10 @@ impl MainWindowView {
     // --- Idiomas -------------------------------------------------------------------------
 
     fn pick_source(self: &Rc<Self>, index: i32) {
-        // 0 es «Detectar idioma»; las demás entradas siguen el orden de LANGS_BY_NAME.
+        // 0 es «Detectar idioma»; las demás entradas siguen el orden de `langs_in_order`.
         let lang = usize::try_from(index - 1)
             .ok()
-            .and_then(|i| LANGS_BY_NAME.get(i))
+            .and_then(|i| langs_in_order().get(i))
             .copied();
         self.state.borrow_mut().source = lang;
         self.refresh_languages();
@@ -464,7 +474,7 @@ impl MainWindowView {
     fn pick_target(self: &Rc<Self>, index: i32) {
         let Some(lang) = usize::try_from(index)
             .ok()
-            .and_then(|i| LANGS_BY_NAME.get(i))
+            .and_then(|i| langs_in_order().get(i))
         else {
             return;
         };
@@ -475,7 +485,7 @@ impl MainWindowView {
         if let Err(error) = app::core().update_config(|config| config.target_lang = lang) {
             tracing::error!("no se pudo guardar el idioma de destino: {error:#}");
             self.ui
-                .set_status_text("No se pudo guardar el idioma de destino.".into());
+                .set_status_text(tr("No se pudo guardar el idioma de destino.").into());
         }
         self.refresh_languages();
         self.retranslate_if_translated();
@@ -557,6 +567,7 @@ impl MainWindowView {
                 started: Instant::now(),
                 streamed: String::new(),
                 outcome: None,
+                cancelled: false,
             })
             .collect();
         let mut rows: Vec<CardData> = orchestrator
@@ -633,6 +644,7 @@ impl MainWindowView {
             run.started = Instant::now();
             run.streamed.clear();
             run.outcome = None;
+            run.cancelled = false;
             state.retries.push(single.clone());
             run_id
         };
@@ -724,10 +736,10 @@ impl MainWindowView {
             let results: Vec<(String, Result<String, String>)> = state
                 .runs
                 .iter()
+                .filter(|run| !run.cancelled)
                 .filter_map(|run| {
                     run.outcome
                         .clone()
-                        .filter(|outcome| outcome.as_ref().err().is_none_or(|e| e != CANCELLED))
                         .map(|outcome| (run.provider_id.to_owned(), outcome))
                 })
                 .collect();
@@ -762,7 +774,8 @@ impl MainWindowView {
                 // `recorded` queda como está: una traducción cortada no se guardó, y si el usuario
                 // reintenta las tarjetas cortadas, `record_if_finished` la guardará entonces.
                 for &index in &unfinished {
-                    state.runs[index].outcome = Some(Err(CANCELLED.to_owned()));
+                    state.runs[index].outcome = Some(Err(tr("Traducción cancelada.")));
+                    state.runs[index].cancelled = true;
                 }
             }
             (
@@ -778,10 +791,11 @@ impl MainWindowView {
             retry.cancel();
         }
         if mark_cancelled {
+            let message = tr("Traducción cancelada.");
             for index in unfinished {
                 self.update_row(index, |row| {
                     row.state = CardState::Failed;
-                    set_body(row, CANCELLED);
+                    set_body(row, &message);
                     row.time = "".into();
                 });
             }
@@ -869,7 +883,7 @@ impl MainWindowView {
         if let Err(message) = result {
             tracing::warn!("no se pudo copiar al portapapeles: {message}");
             self.ui
-                .set_status_text("No se pudo copiar al portapapeles.".into());
+                .set_status_text(tr("No se pudo copiar al portapapeles.").into());
             return;
         }
         match target {
@@ -1221,13 +1235,6 @@ fn badge_for(id: &str, name: &str) -> (String, Color) {
     }
 }
 
-fn lang_index(lang: Lang) -> usize {
-    LANGS_BY_NAME
-        .iter()
-        .position(|candidate| *candidate == lang)
-        .unwrap_or(0)
-}
-
 /// Idioma del texto, para las cápsulas y para la petición (deben coincidir). Con una muestra del
 /// principio basta y evita analizar textos enormes en cada tecla.
 fn detect_for_ui(text: &str) -> Option<Lang> {
@@ -1235,40 +1242,41 @@ fn detect_for_ui(text: &str) -> Option<Lang> {
     tikray_core::detect::detect(&sample)
 }
 
-/// «0,6 s»: la coma decimal es la de nuestros usuarios.
+/// «0,6 s» en español y «0.6 s» en inglés.
 fn format_seconds(elapsed: Duration) -> String {
-    format!("{:.1} s", elapsed.as_secs_f64()).replace('.', ",")
+    format!(
+        "{} s",
+        i18n::localize_decimal(&format!("{:.1}", elapsed.as_secs_f64()))
+    )
 }
 
 /// Mensaje para la tarjeta: dice qué hacer, sin detalles técnicos que el usuario no pueda usar.
 fn friendly_error(error: &ProviderError) -> String {
     match error {
         ProviderError::Network(_) => {
-            "No hay conexión con el servicio. Revisa tu red o el proxy.".to_owned()
+            tr("No hay conexión con el servicio. Revisa tu red o el proxy.")
         }
         ProviderError::Auth => {
-            "El servicio rechazó la API key. Revísala en la configuración del servicio.".to_owned()
+            tr("El servicio rechazó la API key. Revísala en la configuración del servicio.")
         }
         ProviderError::RateLimited => {
-            "Se alcanzó el límite de uso del servicio. Prueba de nuevo en unos minutos.".to_owned()
+            tr("Se alcanzó el límite de uso del servicio. Prueba de nuevo en unos minutos.")
         }
         ProviderError::Config(detail) => {
-            let detail = capitalize(detail.trim().trim_end_matches('.'));
-            format!("{detail}. Complétalo en la configuración del servicio.")
+            let detail = i18n::provider_detail(detail.trim().trim_end_matches('.'));
+            tr_args(
+                "{}. Complétalo en la configuración del servicio.",
+                &[&i18n::capitalize(&detail)],
+            )
         }
         ProviderError::Api { status, message } => {
             let message: String = message.chars().take(200).collect();
-            format!("El servicio respondió {status}: {message}")
+            tr_args(
+                "El servicio respondió {}: {}",
+                &[status, &i18n::provider_detail(&message)],
+            )
         }
-        other => capitalize(&other.to_string()),
-    }
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
+        other => i18n::error_text(other),
     }
 }
 
@@ -1323,6 +1331,25 @@ mod tests {
             "Falta la API key. Complétalo en la configuración del servicio."
         );
         assert!(friendly_error(&ProviderError::Auth).contains("API key"));
+    }
+
+    #[test]
+    fn texts_follow_the_interface_language() {
+        i18n::with_lang(i18n::UiLang::English, || {
+            assert_eq!(format_seconds(Duration::from_millis(640)), "0.6 s");
+            let config = friendly_error(&ProviderError::Config("falta la API key".into()));
+            assert_eq!(
+                config,
+                "The API key is missing. Complete it in the service settings."
+            );
+            let api = friendly_error(&ProviderError::Api {
+                status: 503,
+                message: "busy".into(),
+            });
+            assert_eq!(api, "The service responded with 503: busy");
+            assert!(friendly_error(&ProviderError::Auth).starts_with("The service rejected"));
+            assert_eq!(auto_label(), "Detect language");
+        });
     }
 
     #[test]

@@ -168,6 +168,8 @@ export component SettingsWindow inherits Window {
     in property <[string]> voice-names;
     in-out property <int> target-index;
     in-out property <int> alternate-index;
+    // 0 = según Windows, 1 = español, 2 = inglés (el orden de `UI_LANGUAGES` en settings.rs).
+    in-out property <int> ui-language-index;
     in-out property <int> theme-index;
     in-out property <int> voice-index;
     in-out property <string> proxy-text;
@@ -273,6 +275,17 @@ export component SettingsWindow inherits Window {
                         current-index <=> root.alternate-index;
                     }
                     Hint { text: @tr("Se usa cuando el texto ya está en el idioma de destino."); }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: @tr("Idioma de la interfaz"); }
+                    ComboBox {
+                        // «Español» y «English» son los nombres propios de los idiomas: se ven
+                        // igual en cualquier idioma de la interfaz, por eso no llevan @tr.
+                        model: [@tr("Según Windows"), "Español", "English"];
+                        current-index <=> root.ui-language-index;
+                    }
+                    Hint { text: @tr("«Según Windows» usa el español si Windows está en español y, si no, el inglés."); }
                 }
                 VerticalLayout {
                     spacing: 4px;

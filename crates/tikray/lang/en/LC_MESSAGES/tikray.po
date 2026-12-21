@@ -1,0 +1,695 @@
+# Traducción al inglés de la interfaz de tikray.
+# La frase en español es la clave (msgid); ver docs/decisiones/0008-traducciones-de-la-interfaz.md.
+# Los textos de Slint (@tr) y los de Rust (i18n::tr) comparten este archivo. Una prueba revisa que
+# cada frase usada tenga su traducción y que no sobren entradas.
+msgid ""
+msgstr ""
+"Project-Id-Version: tikray\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+# Bandeja del sistema (ui/tray.slint)
+msgid "Abrir"
+msgstr "Open"
+
+msgid "Configuración"
+msgstr "Settings"
+
+msgid "Historial"
+msgstr "History"
+
+msgid "Acerca de"
+msgstr "About"
+
+msgid "Salir"
+msgstr "Exit"
+
+# Ventana principal (ui/main-window.slint)
+msgid "Traduciendo…"
+msgstr "Translating…"
+
+msgid "Falló"
+msgstr "Failed"
+
+msgid "No disponible"
+msgstr "Unavailable"
+
+msgid "Detener lectura"
+msgstr "Stop reading"
+
+msgid "Leer en voz alta"
+msgstr "Read aloud"
+
+msgid "Copiar traducción"
+msgstr "Copy translation"
+
+msgid "Más opciones"
+msgstr "More options"
+
+msgid "La traducción aparecerá aquí."
+msgstr "The translation will appear here."
+
+msgid "Configurar"
+msgstr "Configure"
+
+msgid "Reintentar"
+msgstr "Retry"
+
+msgid "Quitar la fijación"
+msgstr "Unpin the window"
+
+msgid "Fijar la ventana"
+msgstr "Pin the window"
+
+msgid "Cerrar"
+msgstr "Close"
+
+msgid "Detectado"
+msgstr "Detected"
+
+msgid "Idioma de origen"
+msgstr "Source language"
+
+msgid "Intercambiar idiomas"
+msgstr "Swap languages"
+
+msgid "Idioma alternativo"
+msgstr "Alternate language"
+
+msgid "Traducir a"
+msgstr "Translate to"
+
+msgid "Texto a traducir"
+msgstr "Text to translate"
+
+msgid "Escribe o pega el texto que quieres traducir"
+msgstr "Type or paste the text you want to translate"
+
+msgid "{n} carácter"
+msgid_plural "{n} caracteres"
+msgstr[0] "{n} character"
+msgstr[1] "{n} characters"
+
+msgid "Enter traduce · Shift+Enter, salto de línea"
+msgstr "Enter translates · Shift+Enter for a new line"
+
+msgid "Leer el texto en voz alta"
+msgstr "Read the text aloud"
+
+msgid "Copiar el texto"
+msgstr "Copy the text"
+
+msgid "Vaciar"
+msgstr "Clear"
+
+msgid "Traducir"
+msgstr "Translate"
+
+msgid "No se encontró texto seleccionado. Escríbelo o pégalo arriba."
+msgstr "No selected text found. Type or paste it above."
+
+msgid "No se encontró texto seleccionado. En la terminal, copia el texto primero y vuelve a pulsar el atajo."
+msgstr "No selected text found. In a terminal, copy the text first and press the shortcut again."
+
+msgid "Texto tomado del portapapeles (copiado hace {} s)."
+msgstr "Text taken from the clipboard (copied {} s ago)."
+
+msgid "No se reconoció texto en la región."
+msgstr "No text was recognized in the region."
+
+msgid "Windows no tiene idiomas de OCR instalados. Agrega uno en Configuración > Hora e idioma > Idioma."
+msgstr "Windows has no OCR languages installed. Add one in Settings > Time & language > Language."
+
+msgid "La región es demasiado grande para el OCR. Elige un área más pequeña."
+msgstr "The region is too large for OCR. Choose a smaller area."
+
+msgid "No hay servicios de traducción activos. Activa alguno en la configuración."
+msgstr "No translation services are enabled. Enable one in the settings."
+
+msgid "Texto reconocido. No se pudo copiar al portapapeles."
+msgstr "Text recognized. It couldn't be copied to the clipboard."
+
+msgid "Texto reconocido y copiado al portapapeles."
+msgstr "Text recognized and copied to the clipboard."
+
+msgid "Las traducciones aparecerán aquí"
+msgstr "Translations will appear here"
+
+# Historial (ui/history-window.slint)
+msgid "Historial de tikray"
+msgstr "tikray history"
+
+msgid "Buscar en el texto y en las traducciones"
+msgstr "Search the text and the translations"
+
+msgid "Buscar en el historial"
+msgstr "Search history"
+
+msgid "Favoritos"
+msgstr "Favorites"
+
+msgid "Borrar todo"
+msgstr "Clear all"
+
+msgid "¿Borrar el historial? No se puede deshacer."
+msgstr "Clear the history? This can't be undone."
+
+msgid "Cancelar"
+msgstr "Cancel"
+
+msgid "Borrar y conservar favoritos"
+msgstr "Clear all but favorites"
+
+msgid "Quitar de favoritos"
+msgstr "Remove from favorites"
+
+msgid "Marcar como favorito"
+msgstr "Add to favorites"
+
+msgid "Borrar esta entrada"
+msgstr "Delete this entry"
+
+msgid "Copiar la traducción"
+msgstr "Copy the translation"
+
+# Configuración (ui/settings-window.slint)
+msgid "Falta configurarlo"
+msgstr "Needs setup"
+
+msgid "Subir"
+msgstr "Move up"
+
+msgid "Bajar"
+msgstr "Move down"
+
+msgid "Configuración de tikray"
+msgstr "tikray settings"
+
+msgid "General"
+msgstr "General"
+
+msgid "Servicios"
+msgstr "Services"
+
+msgid "Atajos"
+msgstr "Shortcuts"
+
+msgid "Idioma de destino"
+msgstr "Target language"
+
+msgid "Idioma al que se traduce por defecto."
+msgstr "Language to translate into by default."
+
+msgid "Se usa cuando el texto ya está en el idioma de destino."
+msgstr "Used when the text is already in the target language."
+
+msgid "Idioma de la interfaz"
+msgstr "Interface language"
+
+msgid "Según Windows"
+msgstr "Same as Windows"
+
+msgid "«Según Windows» usa el español si Windows está en español y, si no, el inglés."
+msgstr "“Same as Windows” uses Spanish if Windows is in Spanish and English otherwise."
+
+msgid "Tema"
+msgstr "Theme"
+
+msgid "Voz para leer en voz alta"
+msgstr "Voice for reading aloud"
+
+msgid "Si la voz elegida falla, se usa la de Windows."
+msgstr "If the chosen voice fails, the Windows one is used."
+
+msgid "Proxy"
+msgstr "Proxy"
+
+msgid "Vacío = sin proxy. Formatos: http://, https:// o socks5://. Se usa en todos los servicios de traducción; sin usuario ni clave."
+msgstr "Empty = no proxy. Formats: http://, https:// or socks5://. Used for all translation services; no username or password."
+
+msgid "Guardar"
+msgstr "Save"
+
+msgid "Activa los que quieras comparar. Las tarjetas salen en el orden de esta lista."
+msgstr "Enable the ones you want to compare. Cards appear in the order of this list."
+
+msgid "Elige un servicio de la lista para configurarlo."
+msgstr "Choose a service from the list to set it up."
+
+msgid "Este servicio no necesita configuración."
+msgstr "This service needs no setup."
+
+msgid "Guardada"
+msgstr "Saved"
+
+msgid "Borrar clave"
+msgstr "Delete key"
+
+msgid "Restaurar la plantilla por defecto"
+msgstr "Restore the default template"
+
+msgid "Funcionan en cualquier app. Escríbelos con + (por ejemplo Alt+Shift+T). Modificadores: Ctrl, Alt, Shift y Win; teclas: A–Z, 0–9, F1–F24 y Space. Vacío = sin atajo."
+msgstr "They work in any app. Write them with + (for example Alt+Shift+T). Modifiers: Ctrl, Alt, Shift and Win; keys: A–Z, 0–9, F1–F24 and Space. Empty = no shortcut."
+
+msgid "Sin atajo"
+msgstr "No shortcut"
+
+msgid "Restablecer"
+msgstr "Reset"
+
+# Acerca de (ui/about-window.slint)
+msgid "Acerca de tikray"
+msgstr "About tikray"
+
+msgid "Versión {}"
+msgstr "Version {}"
+
+msgid "Traductor, OCR y lectura en voz alta para Windows. Compara varios servicios de traducción a la vez."
+msgstr "Translator, OCR and text-to-speech for Windows. Compare several translation services at once."
+
+msgid "Licencia: {}"
+msgstr "License: {}"
+
+msgid "Servicios no oficiales"
+msgstr "Unofficial services"
+
+msgid "Google Translate (web), Microsoft Edge y la voz de Edge son servicios no oficiales: no tienen una API pública y pueden dejar de funcionar o cambiar sin aviso. Úsalos sin depender de ellos; para un uso estable, configura un servicio con tu propia clave de API."
+msgstr "Google Translate (web), Microsoft Edge and the Edge voice are unofficial services: they have no public API and may stop working or change without notice. Use them without relying on them; for stable use, set up a service with your own API key."
+
+# Textos que arma Rust: atajos globales (src/hotkeys.rs)
+msgid "No se pudo iniciar la escucha de atajos. Reinicia tikray; si sigue igual, revisa la configuración."
+msgstr "Couldn't start listening for shortcuts. Restart tikray; if it keeps happening, check the settings."
+
+msgid "No se pudo registrar el atajo {}: otra aplicación lo usa o no es válido. Cámbialo en la configuración."
+msgstr "Couldn't register the shortcut {}: another app is using it or it isn't valid. Change it in the settings."
+
+msgid "No se pudieron registrar los atajos {}: otra aplicación los usa o no son válidos. Cámbialos en la configuración."
+msgstr "Couldn't register the shortcuts {}: another app is using them or they aren't valid. Change them in the settings."
+
+# Textos que arma Rust: errores (src/i18n.rs)
+msgid "Configuración inválida: {}"
+msgstr "Invalid configuration: {}"
+
+msgid "Error de red: {}"
+msgstr "Network error: {}"
+
+msgid "El servicio rechazó la API key"
+msgstr "The service rejected the API key"
+
+msgid "Se alcanzó el límite de uso del servicio"
+msgstr "The service usage limit was reached"
+
+msgid "El servicio respondió {}: {}"
+msgstr "The service responded with {}: {}"
+
+msgid "Respuesta inválida: {}"
+msgstr "Invalid response: {}"
+
+msgid "El servicio no admite el idioma «{}»"
+msgstr "The service doesn't support the language “{}”"
+
+msgid "La imagen supera {} píxeles por lado"
+msgstr "The image is larger than {} pixels per side"
+
+msgid "Error del sistema: {}"
+msgstr "System error: {}"
+
+msgid "Falta el paquete de OCR de Windows para «{}»; agrégalo en Configuración > Hora e idioma > Idioma"
+msgstr "The Windows OCR package for “{}” is missing; add it in Settings > Time & language > Language"
+
+msgid "Falta el paquete de OCR de Windows; agrégalo en Configuración > Hora e idioma > Idioma"
+msgstr "The Windows OCR package is missing; add it in Settings > Time & language > Language"
+
+msgid "Falta una voz de Windows para «{}»; agrégala en Configuración > Hora e idioma > Voz"
+msgstr "A Windows voice for “{}” is missing; add it in Settings > Time & language > Speech"
+
+msgid "Falta una voz de Windows; agrégala en Configuración > Hora e idioma > Voz"
+msgstr "A Windows voice is missing; add it in Settings > Time & language > Speech"
+
+# Textos que arma Rust: ventana principal (src/views/main_window.rs)
+msgid "Detectar idioma"
+msgstr "Detect language"
+
+msgid "No se pudo guardar el idioma de destino."
+msgstr "Couldn't save the target language."
+
+msgid "Traducción cancelada."
+msgstr "Translation canceled."
+
+msgid "No se pudo copiar al portapapeles."
+msgstr "Couldn't copy to the clipboard."
+
+msgid "No hay conexión con el servicio. Revisa tu red o el proxy."
+msgstr "Can't reach the service. Check your network or proxy."
+
+msgid "El servicio rechazó la API key. Revísala en la configuración del servicio."
+msgstr "The service rejected the API key. Check it in the service settings."
+
+msgid "Se alcanzó el límite de uso del servicio. Prueba de nuevo en unos minutos."
+msgstr "The service usage limit was reached. Try again in a few minutes."
+
+msgid "{}. Complétalo en la configuración del servicio."
+msgstr "{}. Complete it in the service settings."
+
+# Textos que arma Rust: historial (src/views/history.rs)
+msgid "El historial no está disponible: no se pudo abrir su archivo."
+msgstr "History isn't available: its file couldn't be opened."
+
+msgid "No hay entradas que coincidan."
+msgstr "No matching entries."
+
+msgid "Todavía no hay traducciones guardadas."
+msgstr "There are no saved translations yet."
+
+msgid "No se pudo leer el historial: {}"
+msgstr "Couldn't read the history: {}"
+
+msgid "No se pudo guardar el cambio: {}"
+msgstr "Couldn't save the change: {}"
+
+msgid "Copiado"
+msgstr "Copied"
+
+msgid "Auto"
+msgstr "Auto"
+
+msgid "ahora"
+msgstr "now"
+
+msgid "hace {} min"
+msgstr "{} min ago"
+
+msgid "hace {} h"
+msgstr "{} h ago"
+
+msgid "ayer"
+msgstr "yesterday"
+
+msgid "hace {} días"
+msgstr "{} days ago"
+
+msgid "ene"
+msgstr "Jan"
+
+msgid "feb"
+msgstr "Feb"
+
+msgid "mar"
+msgstr "Mar"
+
+msgid "abr"
+msgstr "Apr"
+
+msgid "may"
+msgstr "May"
+
+msgid "jun"
+msgstr "Jun"
+
+msgid "jul"
+msgstr "Jul"
+
+msgid "ago"
+msgstr "Aug"
+
+msgid "sep"
+msgstr "Sep"
+
+msgid "oct"
+msgstr "Oct"
+
+msgid "nov"
+msgstr "Nov"
+
+msgid "dic"
+msgstr "Dec"
+
+# Textos que arma Rust: configuración (src/views/settings.rs)
+msgid "Sistema"
+msgstr "System"
+
+msgid "Claro"
+msgstr "Light"
+
+msgid "Oscuro"
+msgstr "Dark"
+
+msgid "Abrir la ventana para escribir"
+msgstr "Open the window to type"
+
+msgid "Traducir el texto seleccionado"
+msgstr "Translate the selected text"
+
+msgid "Reconocer y traducir el texto de una región de la pantalla (OCR)"
+msgstr "Recognize and translate the text in a screen region (OCR)"
+
+msgid "La dirección no puede tener espacios."
+msgstr "The address can't contain spaces."
+
+msgid "Escribe la dirección completa, que empiece con {}"
+msgstr "Enter the full address, starting with {}"
+
+msgid "La dirección debe empezar con {}"
+msgstr "The address must start with {}"
+
+msgid "Quita el usuario y la clave de la dirección: aquí no se guardan."
+msgstr "Remove the username and password from the address: they aren't stored here."
+
+msgid "Falta el nombre del servidor."
+msgstr "The server name is missing."
+
+msgid "El puerto debe ser un número entre 1 y 65535."
+msgstr "The port must be a number between 1 and 65535."
+
+msgid "Falta cerrar el corchete de la dirección IPv6."
+msgstr "The bracket of the IPv6 address isn't closed."
+
+msgid "Después de ] solo puede ir el puerto."
+msgstr "Only the port can follow ]."
+
+msgid "Una dirección IPv6 va entre corchetes, por ejemplo [::1]."
+msgstr "An IPv6 address goes in brackets, for example [::1]."
+
+msgid "Ya se usa en «{}». Elige otra combinación."
+msgstr "Already used in “{}”. Choose another combination."
+
+msgid "Combinación no válida. Usa uno o más modificadores (Ctrl, Alt, Shift, Win) y una tecla (A–Z, 0–9, F1–F24 o Space), por ejemplo Alt+Shift+T."
+msgstr "Invalid combination. Use one or more modifiers (Ctrl, Alt, Shift, Win) and a key (A–Z, 0–9, F1–F24 or Space), for example Alt+Shift+T."
+
+msgid "Guardado, pero no se pudo iniciar la escucha de atajos. Reinicia tikray."
+msgstr "Saved, but listening for shortcuts couldn't be started. Restart tikray."
+
+msgid "Guardado."
+msgstr "Saved."
+
+msgid "Guardado, pero este atajo ya lo usa otra app: {}"
+msgstr "Saved, but another app already uses this shortcut: {}"
+
+msgid "Guardado, pero estos atajos ya los usa otra app: {}"
+msgstr "Saved, but other apps already use these shortcuts: {}"
+
+msgid "Escribe un objeto JSON, entre llaves: {\"thinking\": {\"type\": \"disabled\"}}."
+msgstr "Enter a JSON object, in braces: {\"thinking\": {\"type\": \"disabled\"}}."
+
+msgid "Escribe un número entre {} y {}."
+msgstr "Enter a number between {} and {}."
+
+msgid "Falta completar este campo."
+msgstr "This field needs to be filled in."
+
+msgid "Vacío = conservar la guardada"
+msgstr "Empty = keep the saved one"
+
+msgid "Pega aquí la clave"
+msgstr "Paste the key here"
+
+msgid "Proxy no válido. {}"
+msgstr "Invalid proxy. {}"
+
+msgid "No se pudo leer lo guardado: {}"
+msgstr "Couldn't read the saved settings: {}"
+
+msgid "Revisa los campos marcados."
+msgstr "Check the marked fields."
+
+msgid "Guardado. Falta completar: {}."
+msgstr "Saved. Still missing: {}."
+
+msgid "Clave borrada."
+msgstr "Key deleted."
+
+msgid "No se pudo borrar: {}"
+msgstr "Couldn't delete: {}"
+
+msgid "Revisa los atajos marcados."
+msgstr "Check the marked shortcuts."
+
+msgid "Valores por defecto puestos; falta guardar."
+msgstr "Default values set; not saved yet."
+
+msgid "No se pudo guardar: {}"
+msgstr "Couldn't save: {}"
+
+msgid "Servicio no oficial: no tiene una API pública y puede dejar de funcionar sin aviso."
+msgstr "Unofficial service: it has no public API and may stop working without notice."
+
+# Mensajes de los proveedores y del sistema (crates tikray-providers*, tikray-platform-windows, tikray-core y app.rs).
+# Se buscan en tiempo de ejecución con `i18n::provider_detail`: no hay literales `tr("…")` en el código de la app.
+msgid "«Parámetros adicionales» no es un objeto JSON válido"
+msgstr "“Extra parameters” is not a valid JSON object"
+
+msgid "«temperature» debe ser un número"
+msgstr "“temperature” must be a number"
+
+msgid "faltan la URL o el modelo"
+msgstr "the URL or the model is missing"
+
+msgid "«temperature» debe estar entre 0 y 2"
+msgstr "“temperature” must be between 0 and 2"
+
+msgid "la URL del proxy no es válida (ejemplo: http://127.0.0.1:7890)"
+msgstr "the proxy URL is not valid (example: http://127.0.0.1:7890)"
+
+msgid "«english_variant» debe ser American o British"
+msgstr "“english_variant” must be American or British"
+
+msgid "«portuguese_variant» debe ser Brazilian o European"
+msgstr "“portuguese_variant” must be Brazilian or European"
+
+msgid "falta la API key"
+msgstr "the API key is missing"
+
+msgid "la API key tiene caracteres que no son válidos"
+msgstr "the API key contains invalid characters"
+
+msgid "no se pudo crear el cliente HTTP"
+msgstr "the HTTP client could not be created"
+
+msgid "la URL base debe empezar con http:// o https://"
+msgstr "the base URL must start with http:// or https://"
+
+msgid "la URL base debe empezar con ws:// o wss://"
+msgstr "the base URL must start with ws:// or wss://"
+
+msgid "la voz solo puede tener letras, números y guiones (por ejemplo es-MX-JorgeNeural)"
+msgstr "the voice can only contain letters, numbers and hyphens (for example es-MX-JorgeNeural)"
+
+msgid "el texto no se puede dividir en bloques para leerlo"
+msgstr "the text cannot be split into blocks to read it aloud"
+
+msgid "no hay texto para leer"
+msgstr "there is no text to read"
+
+msgid "no hay voz configurada"
+msgstr "no voice is configured"
+
+msgid "la respuesta no es una lista"
+msgstr "the response is not a list"
+
+msgid "la respuesta no trae traducción"
+msgstr "the response has no translation"
+
+msgid "el modelo no devolvió texto"
+msgstr "the model returned no text"
+
+msgid "DeepL no devolvió traducciones"
+msgstr "DeepL returned no translations"
+
+msgid "falta la lista de segmentos"
+msgstr "the segment list is missing"
+
+msgid "la respuesta no trae texto traducido"
+msgstr "the response has no translated text"
+
+msgid "el servicio terminó sin enviar audio; la voz puede no poder leer este texto"
+msgstr "the service finished without sending audio; the voice may not be able to read this text"
+
+msgid "mensaje de texto sin separador de encabezados"
+msgstr "text message without a header separator"
+
+msgid "mensaje de texto sin encabezado Path"
+msgstr "text message without a Path header"
+
+msgid "mensaje binario sin largo de encabezados"
+msgstr "binary message without a header length"
+
+msgid "el largo de encabezados supera el mensaje binario"
+msgstr "the header length exceeds the binary message"
+
+msgid "encabezados binarios que no son UTF-8"
+msgstr "binary headers that are not UTF-8"
+
+msgid "mensaje binario que no es de audio"
+msgstr "binary message that is not audio"
+
+msgid "mensaje de audio sin datos"
+msgstr "audio message without data"
+
+msgid "audio con un tipo de contenido inesperado"
+msgstr "audio with an unexpected content type"
+
+msgid "datos binarios sin tipo de contenido"
+msgstr "binary data without a content type"
+
+msgid "el audio supera 4 GB"
+msgstr "the audio exceeds 4 GB"
+
+msgid "tiempo de espera agotado al conectar"
+msgstr "timed out while connecting"
+
+msgid "tiempo de espera agotado esperando audio"
+msgstr "timed out waiting for audio"
+
+msgid "el servicio cerró la conexión antes de enviar audio"
+msgstr "the service closed the connection before sending audio"
+
+msgid "el servicio cerró la conexión antes de terminar el audio"
+msgstr "the service closed the connection before the audio finished"
+
+msgid "se agotó el tiempo de espera"
+msgstr "the request timed out"
+
+msgid "sin descripción"
+msgstr "no description"
+
+msgid "el servicio rechazó la conexión (¿reloj desfasado?)"
+msgstr "the service rejected the connection (is the clock out of sync?)"
+
+msgid "faltan campos obligatorios: {}"
+msgstr "required fields are missing: {}"
+
+msgid "«{}» no es una URL http o https válida"
+msgstr "“{}” is not a valid http or https URL"
+
+msgid "el servicio no devolvió JSON válido (línea {}, columna {})"
+msgstr "the service did not return valid JSON (line {}, column {})"
+
+msgid "mensaje de texto con ruta desconocida «{}»"
+msgstr "text message with an unknown path “{}”"
+
+msgid "el servicio cerró la conexión antes de enviar audio (código {})"
+msgstr "the service closed the connection before sending audio (code {})"
+
+msgid "el servicio cerró la conexión antes de terminar el audio (código {})"
+msgstr "the service closed the connection before the audio finished (code {})"
+
+msgid "se agotó el tiempo de espera: {}"
+msgstr "the request timed out: {}"
+
+msgid "no se pudo reproducir el audio: {}"
+msgstr "the audio could not be played: {}"
+
+msgid "se leyeron {} de {} bytes de audio"
+msgstr "{} of {} bytes of audio were read"
+
+msgid "falló la tarea de la voz: {}"
+msgstr "the voice task failed: {}"
+
+msgid "falló la tarea del OCR: {}"
+msgstr "the OCR task failed: {}"
+
+msgid "imagen de {}x{} con {} bytes"
+msgstr "image of {}x{} with {} bytes"

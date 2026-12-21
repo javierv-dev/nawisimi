@@ -12,6 +12,7 @@ use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 use tikray_storage::{HistoryEntry, HistoryOutcome};
 
 use crate::app;
+use crate::i18n::{tr, tr_args};
 use crate::registry;
 use crate::ui::{HistoryResultRow, HistoryRow, HistoryWindow};
 
@@ -52,6 +53,16 @@ pub(super) fn refresh_theme() {
             .global::<crate::ui::Theme>()
             .set_dark(super::is_dark());
     }
+}
+
+/// Vuelve a escribir los textos de la ventana si está abierta (cambió el idioma de la interfaz).
+/// Si está cerrada no hace falta: al abrirla se lee todo de nuevo.
+pub(super) fn refresh_language() {
+    with_view(|view| {
+        if view.ui.window().is_visible() {
+            view.reload();
+        }
+    });
 }
 
 fn with_view(action: impl FnOnce(&HistoryView)) {
@@ -113,7 +124,7 @@ impl HistoryView {
         let Some(history) = app::core().history() else {
             self.show_entries(Vec::new());
             self.ui.set_empty_text(
-                "El historial no está disponible: no se pudo abrir su archivo.".into(),
+                tr("El historial no está disponible: no se pudo abrir su archivo.").into(),
             );
             return;
         };
@@ -150,9 +161,9 @@ impl HistoryView {
                     !self.ui.get_query().trim().is_empty() || self.ui.get_favorites_only();
                 self.ui.set_empty_text(
                     if searching {
-                        "No hay entradas que coincidan."
+                        tr("No hay entradas que coincidan.")
                     } else {
-                        "Todavía no hay traducciones guardadas."
+                        tr("Todavía no hay traducciones guardadas.")
                     }
                     .into(),
                 );
@@ -160,8 +171,9 @@ impl HistoryView {
             }
             Err(message) => {
                 self.show_entries(Vec::new());
-                self.ui
-                    .set_empty_text(format!("No se pudo leer el historial: {message}").into());
+                self.ui.set_empty_text(
+                    tr_args("No se pudo leer el historial: {}", &[&message]).into(),
+                );
             }
         }
     }
@@ -213,7 +225,7 @@ impl HistoryView {
             let _ = slint::invoke_from_event_loop(move || {
                 with_view(|view| {
                     if let Err(message) = result {
-                        view.show_notice(&format!("No se pudo guardar el cambio: {message}"));
+                        view.show_notice(&tr_args("No se pudo guardar el cambio: {}", &[&message]));
                     }
                     view.reload();
                 });
@@ -235,10 +247,10 @@ impl HistoryView {
             let copied = tikray_platform_windows::clipboard::write_text(&text).is_ok();
             let _ = slint::invoke_from_event_loop(move || {
                 with_view(|view| {
-                    view.show_notice(if copied {
-                        "Copiado"
+                    view.show_notice(&if copied {
+                        tr("Copiado")
                     } else {
-                        "No se pudo copiar al portapapeles"
+                        tr("No se pudo copiar al portapapeles.")
                     });
                 });
             });
@@ -259,7 +271,10 @@ impl HistoryView {
 }
 
 fn row_for(entry: &HistoryEntry, now_millis: i64) -> HistoryRow {
-    let source_lang = entry.source_lang.map_or("Auto", super::langs::lang_name);
+    let source_lang = entry.source_lang.map_or_else(
+        || tr("Auto"),
+        |lang| super::langs::lang_name(lang).to_owned(),
+    );
     HistoryRow {
         languages: format!(
             "{source_lang} → {}",
@@ -354,7 +369,7 @@ fn now_millis() -> i64 {
         })
 }
 
-/// Cuándo se guardó, en español: «hace 5 min», «ayer»… Pasado un mes, la fecha.
+/// Cuándo se guardó, en el idioma de la interfaz: «hace 5 min», «ayer»… Pasado un mes, la fecha.
 ///
 /// La fecha va en UTC: sacar la hora local necesita una dependencia (o una API de Windows) que
 /// esta ventana no tiene; para fechas de hace más de un mes la diferencia casi nunca importa.
@@ -364,30 +379,41 @@ fn format_when(created_millis: i64, now_millis: i64) -> String {
     const DAY: i64 = 24 * HOUR;
     let elapsed = now_millis.saturating_sub(created_millis);
     if elapsed < MINUTE {
-        return "ahora".to_owned();
+        return tr("ahora");
     }
     if elapsed < HOUR {
-        return format!("hace {} min", elapsed / MINUTE);
+        return tr_args("hace {} min", &[&(elapsed / MINUTE)]);
     }
     if elapsed < DAY {
-        return format!("hace {} h", elapsed / HOUR);
+        return tr_args("hace {} h", &[&(elapsed / HOUR)]);
     }
     if elapsed < 2 * DAY {
-        return "ayer".to_owned();
+        return tr("ayer");
     }
     if elapsed < 30 * DAY {
-        return format!("hace {} días", elapsed / DAY);
+        return tr_args("hace {} días", &[&(elapsed / DAY)]);
     }
-    {
-        let (year, month, day) = civil_from_days(created_millis.div_euclid(DAY));
-        const MONTHS: [&str; 12] = [
-            "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
-        ];
-        let month = MONTHS
-            .get(usize::try_from(month - 1).unwrap_or(0))
-            .copied()
-            .unwrap_or("?");
-        format!("{day} {month} {year}")
+    let (year, month, day) = civil_from_days(created_millis.div_euclid(DAY));
+    // «20 dic 2026» y «20 Dec 2026»: en los dos idiomas el día va antes que el mes.
+    format!("{day} {} {year}", month_abbreviation(month))
+}
+
+/// Mes abreviado (1–12) en el idioma de la interfaz.
+fn month_abbreviation(month: i64) -> String {
+    match month {
+        1 => tr("ene"),
+        2 => tr("feb"),
+        3 => tr("mar"),
+        4 => tr("abr"),
+        5 => tr("may"),
+        6 => tr("jun"),
+        7 => tr("jul"),
+        8 => tr("ago"),
+        9 => tr("sep"),
+        10 => tr("oct"),
+        11 => tr("nov"),
+        12 => tr("dic"),
+        _ => "?".to_owned(),
     }
 }
 
@@ -432,6 +458,28 @@ mod tests {
         assert_eq!(format_when(now - 5 * DAY, now), "hace 5 días");
         // Un reloj atrasado no produce tiempos negativos.
         assert_eq!(format_when(now + HOUR, now), "ahora");
+    }
+
+    #[test]
+    fn relative_times_follow_the_interface_language() {
+        crate::i18n::with_lang(crate::i18n::UiLang::English, || {
+            let now = 1_000 * DAY;
+            assert_eq!(format_when(now - 10_000, now), "now");
+            assert_eq!(format_when(now - 5 * MINUTE, now), "5 min ago");
+            assert_eq!(format_when(now - 3 * HOUR, now), "3 h ago");
+            assert_eq!(format_when(now - 30 * HOUR, now), "yesterday");
+            assert_eq!(format_when(now - 5 * DAY, now), "5 days ago");
+            let created = 20_807 * DAY + 5 * HOUR;
+            assert_eq!(format_when(created, created + 40 * DAY), "20 Dec 2026");
+        });
+    }
+
+    #[test]
+    fn every_month_has_an_abbreviation() {
+        for month in 1..=12 {
+            assert_ne!(month_abbreviation(month), "?", "{month}");
+        }
+        assert_eq!(month_abbreviation(13), "?");
     }
 
     #[test]
@@ -489,6 +537,10 @@ mod tests {
     fn rows_show_languages_and_failures() {
         let row = row_for(&entry("Hello", "Hola", "sin red"), 0);
         assert_eq!(row.languages.as_str(), "Inglés → Español");
+        crate::i18n::with_lang(crate::i18n::UiLang::English, || {
+            let row = row_for(&entry("Hello", "Hola", "sin red"), 0);
+            assert_eq!(row.languages.as_str(), "English → Spanish");
+        });
         assert!(row.favorite);
         assert_eq!(slint::Model::row_count(&row.results), 2);
         let failed = slint::Model::row_data(&row.results, 1);

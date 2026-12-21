@@ -3,6 +3,7 @@
 
 mod app;
 mod hotkeys;
+mod i18n;
 mod logging;
 mod registry;
 mod tray;
@@ -82,6 +83,9 @@ fn main() -> Result<(), slint::PlatformError> {
     };
 
     let main_window = views::main_window::MainWindowView::new()?;
+    // Slint solo acepta el idioma cuando ya existe un componente. Los textos de Rust cambian en
+    // el mismo momento; la ventana principal los vuelve a escribir cada vez que se muestra.
+    i18n::apply(i18n::resolve(app::core().config().ui_lang));
     let _tray = tray::create(main_window.clone())?;
     let capture = views::capture_overlay::CaptureOverlayView::new(hotkeys::recognize_region)?;
     hotkeys::register(hotkeys::Views {
