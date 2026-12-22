@@ -5451,7 +5451,7 @@ dependencies = [
 
 [[package]]
 name = "tikray"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "directories",
@@ -5474,7 +5474,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "serde",
@@ -5487,7 +5487,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-platform-windows"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "tikray-core",
@@ -5498,7 +5498,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-providers"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5512,7 +5512,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-providers-unofficial"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5528,7 +5528,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "keyring",
