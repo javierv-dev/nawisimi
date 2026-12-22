@@ -20,23 +20,28 @@ use crate::utf8;
 /// Id estable: está guardado en la configuración y el historial.
 pub const ID: &str = "windows-ocr";
 
-/// Factor de ampliación previo al reconocimiento.
-const UPSCALE: u32 = 2;
+/// Factores de ampliación previos al reconocimiento, del preferido al último recurso. A 3x el OCR
+/// recupera palabras que a 2x pierde (por ejemplo, la primera de un subtítulo con letra decorativa)
+/// y solo cuesta unos 15 ms más en una captura chica; si no cabe, se prueba 2x.
+const UPSCALES: [u32; 2] = [3, 2];
 /// Píxeles máximos de la imagen ya ampliada (unos 16 MP, 64 MB en BGRA). Una región grande que
 /// cabe en el límite por lado también pasaría de cientos de megabytes al doble de ancho y alto.
 const MAX_UPSCALED_PIXELS: u64 = 16_000_000;
 
-/// Factor de ampliación para una imagen de `width` x `height`: `UPSCALE` si la imagen ampliada
-/// cabe en el límite por lado de WinRT (`max`) y en `MAX_UPSCALED_PIXELS`; si no, 1.
+/// Factor de ampliación para una imagen de `width` x `height`: el primero de `UPSCALES` con el
+/// que la imagen ampliada cabe en el límite por lado de WinRT (`max`) y en `MAX_UPSCALED_PIXELS`;
+/// si ninguno cabe, 1.
 fn choose_scale(width: u32, height: u32, max: u32) -> u32 {
-    let (scaled_width, scaled_height) = (
-        u64::from(width) * u64::from(UPSCALE),
-        u64::from(height) * u64::from(UPSCALE),
-    );
-    let fits = scaled_width <= u64::from(max)
-        && scaled_height <= u64::from(max)
-        && scaled_width * scaled_height <= MAX_UPSCALED_PIXELS;
-    if fits { UPSCALE } else { 1 }
+    let fits = |scale: u32| {
+        let (scaled_width, scaled_height) = (
+            u64::from(width) * u64::from(scale),
+            u64::from(height) * u64::from(scale),
+        );
+        scaled_width <= u64::from(max)
+            && scaled_height <= u64::from(max)
+            && scaled_width * scaled_height <= MAX_UPSCALED_PIXELS
+    };
+    UPSCALES.into_iter().find(|&scale| fits(scale)).unwrap_or(1)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -59,14 +64,14 @@ impl WindowsOcr {
         if image.width() > max || image.height() > max {
             return Err(ProviderError::ImageTooLarge { max });
         }
-        // El texto de interfaz (11-12 pt) es chico para el OCR de Windows: al doble confunde menos
+        // El texto de interfaz (11-12 pt) es chico para el OCR de Windows: ampliado confunde menos
         // letras ("año" y no "ano", "el" y no "eI"). Solo si sigue dentro del límite por lado y de
         // píxeles totales.
         let scale = choose_scale(image.width(), image.height(), max);
         let (width, height) = (image.width() * scale, image.height() * scale);
         let upscaled;
-        let pixels = if scale == UPSCALE {
-            upscaled = upscale_2x(image.width(), image.height(), image.bgra());
+        let pixels = if scale > 1 {
+            upscaled = upscale(image.width(), image.height(), image.bgra(), scale);
             upscaled.as_slice()
         } else {
             image.bgra()
@@ -250,22 +255,23 @@ fn scale_bounds(
     })
 }
 
-/// Amplía al doble con interpolación bilineal: cada píxel nuevo promedia sus vecinos originales,
-/// así los bordes de las letras quedan suaves en vez de escalonados. `bgra` debe medir
+/// Amplía `factor` veces con interpolación bilineal: cada píxel nuevo promedia sus vecinos
+/// originales, así los bordes de las letras quedan suaves en vez de escalonados. `bgra` debe medir
 /// `width * height * 4` (lo garantiza `OcrImage`).
-fn upscale_2x(width: u32, height: u32, bgra: &[u8]) -> Vec<u8> {
+fn upscale(width: u32, height: u32, bgra: &[u8], factor: u32) -> Vec<u8> {
     let (width, height) = (width as usize, height as usize);
-    let (new_width, new_height) = (width * 2, height * 2);
+    let step = factor as f32;
+    let (new_width, new_height) = (width * factor as usize, height * factor as usize);
     let mut out = vec![0u8; new_width * new_height * 4];
     let source =
         |x: usize, y: usize, channel: usize| f32::from(bgra[(y * width + x) * 4 + channel]);
     for y in 0..new_height {
         // Centro del píxel nuevo en coordenadas de la imagen original.
-        let sy = ((y as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (height - 1) as f32);
+        let sy = ((y as f32 + 0.5) / step - 0.5).clamp(0.0, (height - 1) as f32);
         let (y0, fy) = (sy.floor() as usize, sy.fract());
         let y1 = (y0 + 1).min(height - 1);
         for x in 0..new_width {
-            let sx = ((x as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (width - 1) as f32);
+            let sx = ((x as f32 + 0.5) / step - 0.5).clamp(0.0, (width - 1) as f32);
             let (x0, fx) = (sx.floor() as usize, sx.fract());
             let x1 = (x0 + 1).min(width - 1);
             for channel in 0..4 {
@@ -379,8 +385,17 @@ mod tests {
     #[test]
     fn upscale_doubles_size_and_keeps_flat_colors() {
         let image = [10, 20, 30, 255, 10, 20, 30, 255];
-        let big = upscale_2x(2, 1, &image);
+        let big = upscale(2, 1, &image, 2);
         assert_eq!(big.len(), 4 * 2 * 4);
+        let bigger = upscale(2, 1, &image, 3);
+        assert_eq!(bigger.len(), 6 * 3 * 4);
+        assert!(
+            bigger
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [10, 20, 30, 255])
+        );
         assert!(
             big.as_chunks::<4>()
                 .0
@@ -392,17 +407,19 @@ mod tests {
     /// Una imagen de 1x1 se amplía sin salirse de los bordes.
     #[test]
     fn upscale_handles_a_single_pixel() {
-        assert_eq!(upscale_2x(1, 1, &[1, 2, 3, 4]).len(), 16);
+        assert_eq!(upscale(1, 1, &[1, 2, 3, 4], 3).len(), 36);
     }
 
     #[test]
     fn upscales_only_when_the_result_stays_within_the_limits() {
-        // Por lado: el doble de 6000 pasa de un límite de 10 000.
-        assert_eq!(choose_scale(4_000, 100, 10_000), UPSCALE);
-        assert_eq!(choose_scale(5_000, 100, 10_000), UPSCALE);
+        // Por lado: 3x hasta 3333 px con un límite de 10 000; luego 2x hasta 5000; luego nada.
+        assert_eq!(choose_scale(3_333, 100, 10_000), 3);
+        assert_eq!(choose_scale(4_000, 100, 10_000), 2);
+        assert_eq!(choose_scale(5_000, 100, 10_000), 2);
         assert_eq!(choose_scale(5_001, 100, 10_000), 1);
-        // Por píxeles: 2000x2000 se amplía a 4000x4000 = 16 MP (justo el tope); 2001x2000 no.
-        assert_eq!(choose_scale(2_000, 2_000, 10_000), UPSCALE);
+        // Por píxeles: 1333x1333 a 3x son 16 MP; 2000x2000 solo cabe a 2x (justo el tope).
+        assert_eq!(choose_scale(1_333, 1_333, 10_000), 3);
+        assert_eq!(choose_scale(2_000, 2_000, 10_000), 2);
         assert_eq!(choose_scale(2_001, 2_000, 10_000), 1);
         // Una región de 4800x4800 cabe por lado y no por píxeles.
         assert_eq!(choose_scale(4_800, 4_800, 10_000), 1);
