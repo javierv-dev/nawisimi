@@ -1,0 +1,32 @@
+[package]
+name = "tikray-ocr"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Motor PaddleOCR de tikray: proceso aparte que reconoce texto en imágenes (decisión 0011)"
+publish = false
+
+# Espacio de trabajo propio: este proceso se compila con la CRT dinámica y el resto del repositorio
+# con `crt-static` (ver run-cargo.ps1 y la decisión 0011).
+[workspace]
+
+[dependencies]
+tikray-ocr-protocol = { path = "../../crates/tikray-ocr-protocol" }
+# ONNX Runtime (`ort`, fijado por oar-ocr) va enlazado dentro del ejecutable.
+oar-ocr = "0.12"
+# La misma versión que usa oar-ocr; sin formatos propios (los trae oar-ocr).
+image = { version = "0.25", default-features = false }
+
+# Los mismos lints que el workspace (no puede heredarlos: está fuera de él).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+# Las pruebas y `cargo run` en debug llaman a funciones de imagen que sin optimizar tardan segundos.
+[profile.dev]
+opt-level = 2

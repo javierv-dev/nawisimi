@@ -14,5 +14,6 @@ Cada archivo registra una decisión importante: qué se decidió, por qué y qu�
 | [0008](0008-traducciones-de-la-interfaz.md) | Traducciones de la interfaz: español como base y un `.po` compartido por Slint y Rust | Aceptada |
 | [0009](0009-actualizaciones-con-velopack.md) | Actualizaciones con Velopack: aviso en la interfaz y aplicación al salir | Aceptada |
 | [0010](0010-tamano-de-la-interfaz.md) | Tamaño de la interfaz: escala de Windows por monitor × un porcentaje elegido | Aceptada |
+| [0011](0011-motor-paddleocr.md) | PaddleOCR como segundo motor de OCR, en un proceso aparte con el OCR de Windows como respaldo | Aceptada |
 
 Formato de cada archivo: **Contexto** (el problema), **Decisión**, **Consecuencias** (qué se gana y qué se paga) y **Descartado** (alternativas y por qué no).

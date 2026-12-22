@@ -444,6 +444,14 @@ const PROVIDER_MESSAGES: &[&str] = &[
     "se agotó el tiempo de espera",
     "sin descripción",
     "el servicio rechazó la conexión (¿reloj desfasado?)",
+    "PaddleOCR no está instalado: faltan tikray-ocr.exe o su carpeta models junto a tikray.exe",
+    "el procesador no admite AVX2, que PaddleOCR necesita",
+    "el motor de PaddleOCR se cerró de forma inesperada",
+    "el motor de PaddleOCR no respondió a tiempo",
+    "el motor de PaddleOCR es de otra versión",
+    "respuesta no válida del motor de PaddleOCR",
+    "falta DirectML.dll en Windows (viene con Windows 10 1903 o posterior), y PaddleOCR la necesita",
+    "el motor de PaddleOCR no arrancó; se volverá a intentar en unos minutos",
 ];
 
 /// Una frase de la interfaz: contexto (`msgctxt`) y texto en español.
@@ -817,6 +825,7 @@ fn fixed_provider_messages_are_all_listed() {
         crate_dir("tikray-providers").join("src"),
         crate_dir("tikray-providers-unofficial").join("src"),
         crate_dir("tikray-platform-windows").join("src"),
+        crate_dir("tikray-ocr-paddle").join("src"),
         crate_dir("tikray-core").join("src"),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
     ];

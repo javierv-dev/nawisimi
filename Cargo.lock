@@ -5454,12 +5454,14 @@ name = "tikray"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "async-trait",
  "directories",
  "raw-window-handle",
  "serde_json",
  "slint",
  "slint-build",
  "tikray-core",
+ "tikray-ocr-paddle",
  "tikray-platform-windows",
  "tikray-providers",
  "tikray-providers-unofficial",
@@ -5484,6 +5486,24 @@ dependencies = [
  "tokio-util",
  "whichlang",
 ]
+
+[[package]]
+name = "tikray-ocr-paddle"
+version = "0.1.1"
+dependencies = [
+ "async-trait",
+ "image",
+ "tempfile",
+ "tikray-core",
+ "tikray-ocr-protocol",
+ "tokio",
+ "tracing",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "tikray-ocr-protocol"
+version = "0.1.0"
 
 [[package]]
 name = "tikray-platform-windows"

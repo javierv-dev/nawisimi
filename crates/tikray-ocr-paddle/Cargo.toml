@@ -1,0 +1,39 @@
+[package]
+name = "tikray-ocr-paddle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tikray-core.workspace = true
+tikray-ocr-protocol.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+# `rt`: spawn_blocking, para no bloquear la UI ni los hilos de tokio mientras se espera al proceso.
+tokio = { workspace = true, features = ["rt"] }
+# Job Object (que Windows mate al motor si tikray muere) y memoria del proceso (pruebas).
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+# Un motor de mentira para probar el ciclo de vida del proceso (arranque, reutilización, cierre por
+# inactividad, caídas, tiempo agotado) sin ONNX ni modelos. No se instala: solo lo usan las pruebas.
+[[bin]]
+name = "tikray-ocr-fake"
+path = "src/bin/fake_engine.rs"
+test = false
+doc = false
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }
+# Solo para leer los PNG de `imgs\` en la prueba con el motor real.
+image = { version = "0.25", default-features = false, features = ["png"] }

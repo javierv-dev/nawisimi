@@ -5,6 +5,7 @@ mod app;
 mod hotkeys;
 mod i18n;
 mod logging;
+mod ocr;
 mod registry;
 mod tray;
 mod updates;
@@ -117,6 +118,9 @@ fn main() -> Result<(), slint::PlatformError> {
     updates::start(&app::core().config());
 
     let result = slint::run_event_loop_until_quit();
+    // El motor de PaddleOCR vive dentro de la carpeta que el actualizador va a reemplazar: se
+    // cierra antes de lanzarlo (si algo falla, Windows lo mata igual al terminar este proceso).
+    app::core().shutdown();
     // Si se descargó una actualización, el instalador espera a que este proceso termine.
     updates::apply_on_exit();
     tracing::info!("tikray salió");

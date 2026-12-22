@@ -1,6 +1,6 @@
 # Arquitectura de tikray
 
-Estado: base técnica del MVP, 2026-12-19, actualizada con el resultado del prototipo (decisión 0005). Se ajusta durante el desarrollo.
+Estado: base técnica del MVP, 2026-12-19, actualizada con el resultado del prototipo (decisión 0005) y con el motor PaddleOCR (decisión 0011). Se ajusta durante el desarrollo.
 
 ## Estilo: puertos y adaptadores
 
@@ -10,7 +10,8 @@ Todo lo demás son adaptadores que implementan esos contratos:
 
 - los proveedores HTTP (`tikray-providers`, `tikray-providers-unofficial`);
 - la plataforma (`tikray-platform-windows`);
-- el almacenamiento (`tikray-storage`).
+- el almacenamiento (`tikray-storage`);
+- PaddleOCR, que corre en un proceso aparte (`tikray-ocr-paddle`; ver «Motor PaddleOCR»).
 
 El binario (`tikray`) es la raíz de composición: crea los adaptadores, los conecta con el núcleo y dibuja la interfaz.
 
@@ -19,16 +20,18 @@ El binario (`tikray`) es la raíz de composición: crea los adaptadores, los con
 Las dependencias siempre apuntan hacia el núcleo. Ningún adaptador depende de otro.
 
 ```
-                       tikray (binario)
-        ┌───────────────┬──────┴───────┬────────────────┐
-        ▼               ▼              ▼                ▼
-tikray-providers  tikray-providers  tikray-platform  tikray-storage
-                  -unofficial       -windows
-        │               │              │                │
-        └───────────────┴──────┬───────┴────────────────┘
+                              tikray (binario)
+        ┌───────────────┬──────────┴───┬────────────────┬──────────────┐
+        ▼               ▼              ▼                ▼              ▼
+tikray-providers  tikray-providers  tikray-platform  tikray-storage  tikray-ocr
+                  -unofficial       -windows                         -paddle
+        │               │              │                │              │
+        └───────────────┴──────┬───────┴────────────────┴──────────────┘
                                ▼
                           tikray-core
 ```
+
+`tikray-ocr-paddle` también depende de `tikray-ocr-protocol` (sin dependencias: los mensajes y las constantes que comparte con el proceso del motor). El proceso del motor (`engines/tikray-ocr`) depende de ese mismo crate y de `oar-ocr`, no de `tikray-core`.
 
 `tikray-providers-unofficial` se incluye en el binario con la feature `unofficial`, activa por defecto. Compilar con `--no-default-features` produce una edición sin servicios no oficiales.
 
@@ -40,8 +43,11 @@ tikray-providers  tikray-providers  tikray-platform  tikray-storage
 | `tikray-providers` | Proveedores oficiales: DeepL y uno compatible con OpenAI (con streaming SSE) | reqwest (rustls, stream), serde_json |
 | `tikray-providers-unofficial` | Proveedores no oficiales: Google web, Microsoft Edge, Edge TTS. Su protocolo cambia sin aviso: cada módulo dice de dónde sale y tiene una prueba `#[ignore]` contra el servicio real | reqwest, tokio-tungstenite (WebSocket de Edge TTS), uuid |
 | `tikray-platform-windows` | Atajos globales, texto seleccionado, captura de pantalla, portapapeles (y escucha de sus cambios), instancia única, OCR y voz de Windows, reproducción de audio, idioma de la interfaz de Windows | windows (windows-rs), tokio (`spawn_blocking`) |
+| `tikray-ocr-protocol` | Mensajes binarios entre tikray y el motor PaddleOCR (stdin y stdout), tamaños máximos y nombres de los modelos. Sin dependencias | ninguna |
+| `tikray-ocr-paddle` | Adaptador `PaddleOcr: OcrProvider`: busca el motor, lo lanza, lo reutiliza, lo cierra, lo mete en un Job Object | tikray-ocr-protocol, windows (Job Object), tokio (`spawn_blocking`) |
 | `tikray-storage` | Configuración en TOML, API keys en el Administrador de credenciales, historial en SQLite | toml, serde, rusqlite, keyring, directories, tempfile (guardado atómico) |
 | `tikray` | Interfaz en Slint, ventanas, bandeja, raíz de composición, actualizaciones, logging, traducción de la interfaz | slint, slint-build, tokio (runtime), velopack, tracing, anyhow |
+| `engines/tikray-ocr` | El motor PaddleOCR: un ejecutable aparte, **fuera del workspace** de Cargo, con CRT dinámica y su propio `Cargo.lock` (decisión 0011) | oar-ocr, ort (ONNX Runtime), image |
 
 ## Estructura de carpetas
 
@@ -51,6 +57,15 @@ tikray/
 ├── rust-toolchain.toml              # versión de Rust con rustfmt y clippy
 ├── LICENSE
 ├── README.md
+├── engines/
+│   └── tikray-ocr/                  # motor PaddleOCR (fuera del workspace; CRT dinámica)
+│       ├── Cargo.toml, Cargo.lock, build.rs
+│       ├── .cargo/config.toml       # solo manda la salida a target\ocr-engine (no puede quitar crt-static)
+│       ├── run-cargo.ps1            # cargo con RUSTFLAGS de CRT dinámica
+│       ├── install-engine.ps1       # copia motor, modelos, avisos y DLL de la CRT junto a tikray.exe
+│       ├── models.sha256            # SHA-256 de los tres archivos de modelos
+│       ├── THIRD-PARTY-NOTICES.md   # licencias de oar-ocr, los modelos, ONNX Runtime y la CRT
+│       └── src/                     # main.rs (bucle del proceso), recognizer.rs, layout.rs, image_prep.rs
 ├── docs/
 │   ├── arquitectura.md              # este archivo
 │   ├── nomenclatura.md              # nombres, idioma y escritura
@@ -72,6 +87,7 @@ tikray/
     │       ├── main.rs              # Velopack, logging, runtime de tokio, arranque
     │       ├── app.rs               # raíz de composición: crea y conecta todo
     │       ├── registry.rs          # lista de proveedores compilados
+    │       ├── ocr.rs               # motor de OCR elegido (Windows o PaddleOCR) y su respaldo
     │       ├── i18n.rs              # idioma de la interfaz y traducción de los textos de Rust
     │       ├── updates.rs           # actualizaciones con Velopack (decisión 0009)
     │       ├── tray.rs
@@ -116,6 +132,18 @@ tikray/
     │       ├── ocr.rs               # Windows.Media.Ocr como OcrProvider
     │       ├── speech.rs            # SpeechSynthesizer como TtsProvider
     │       └── audio.rs             # AudioOutput
+    ├── tikray-ocr-protocol/
+    │   └── src/lib.rs               # mensajes, codificación y constantes compartidas
+    ├── tikray-ocr-paddle/
+    │   ├── src/
+    │   │   ├── lib.rs               # PaddleOcr: OcrProvider, ciclo de vida del proceso
+    │   │   ├── files.rs             # dónde están tikray-ocr.exe y models\
+    │   │   ├── host.rs              # AVX2 y DirectML.dll del equipo
+    │   │   ├── session.rs           # lanzar, saludo, pedido con tiempo límite, cierre
+    │   │   ├── error_mode.rs        # el hijo no abre cuadros de error de Windows
+    │   │   ├── job.rs               # Job Object (KILL_ON_JOB_CLOSE)
+    │   │   └── bin/fake_engine.rs   # motor de mentira para las pruebas
+    │   └── tests/                   # ciclo de vida con el motor falso; prueba ignorada con el real
     └── tikray-storage/
         └── src/
             ├── lib.rs
@@ -240,7 +268,7 @@ Los valores llegan al proveedor como `SettingsValues` (clave → `SettingValue`)
 
 Una petición nueva cancela la anterior antes de empezar.
 
-El OCR sigue el mismo camino: el atajo abre `capture-overlay`, el usuario elige la región y la imagen pasa por un `OcrProvider` antes de llegar al orquestador como texto. En la versión 1.0 el único `OcrProvider` es el OCR de Windows. Ese OCR solo reconoce los idiomas cuyo paquete está instalado en Windows; si falta, la app avisa qué paquete instalar.
+El OCR sigue el mismo camino: el atajo abre `capture-overlay`, el usuario elige la región y la imagen pasa por un `OcrProvider` antes de llegar al orquestador como texto. Hay dos `OcrProvider`: el OCR de Windows (por defecto y respaldo) y PaddleOCR (opcional, `ocr_engine` en `config.toml`). El OCR de Windows solo reconoce los idiomas cuyo paquete está instalado en Windows; si falta, la app avisa qué paquete instalar. Con PaddleOCR elegido, cualquier falla repite la captura con el OCR de Windows y la ventana lo avisa (`crates/tikray/src/ocr.rs`).
 
 ## Modelo de hilos
 
@@ -271,6 +299,19 @@ El español es el idioma base y el inglés una traducción; el detalle y los mot
 
 `ui_scale` en `config.toml` (100, 115 por defecto, 125 o 150) agranda texto, controles y ventanas a la vez: cada ventana usa la escala de Windows de su monitor por ese porcentaje, menos la capa del OCR. La lógica está en `views/scale.rs` y `views/mod.rs`; el mecanismo, la evidencia del código de Slint y las limitaciones, en la [decisión 0010](decisiones/0010-tamano-de-la-interfaz.md).
 
+## Motor PaddleOCR
+
+PaddleOCR (PP-OCRv5 mobile, `oar-ocr` sobre ONNX Runtime) reconoce mejor que el OCR de Windows, pero reserva 250–460 MB que ONNX Runtime no devuelve y exige AVX2 y la CRT dinámica. Por eso vive en un proceso aparte, `tikray-ocr.exe`; el detalle y los motivos están en la [decisión 0011](decisiones/0011-motor-paddleocr.md).
+
+- **Protocolo:** binario por stdin y stdout (`[tipo][largo][contenido]`): tikray envía la imagen BGRA con su ancho y alto, el motor responde con líneas (texto y caja) o con un error tipado (sin AVX2, modelo faltante, fallo de ONNX, pedido inválido). Los mensajes y su codificación están en `tikray-ocr-protocol`.
+- **Ciclo de vida:** el adaptador lanza el motor con el primer pedido, lo reutiliza y espera su saludo (hasta 15 s) con la versión del protocolo. El motor **termina solo a los 30 s sin pedidos** (`ENGINE_IDLE_TIMEOUT`) y cuando tikray cierra su stdin; así toda su memoria vuelve al sistema. El adaptador no reutiliza uno que lleva 27 s sin usarse: lo mata y lanza el nuevo después, nunca conviven dos. Un Job Object con `KILL_ON_JOB_CLOSE` lo mata si tikray muere; tikray lo cierra al salir (antes del actualizador) y al volver al OCR de Windows (si hay un pedido en curso, ese pedido lo cierra al terminar). Sin ventana de consola (`CREATE_NO_WINDOW`) ni cuadros de error de Windows (`SetErrorMode` solo al lanzarlo). Escribir el pedido y esperar la respuesta tienen un tiempo límite común de 60 s, y si pasa se mata al motor. Si el motor se cerró justo cuando llegaba un pedido, se lanza otro y se repite una vez. Tras 2 fallos de arranque seguidos no se reintenta durante 5 minutos.
+- **Archivos:** `tikray-ocr.exe` y `models\` (3 archivos) junto a `tikray.exe` (en Velopack, `current\`), o en la carpeta de `TIKRAY_OCR_DIR` para desarrollar. Se buscan en cada uso, igual que AVX2 y `DirectML.dll`: si algo falta, PaddleOCR no se lanza y Configuración lo avisa.
+- **Configuración:** `ocr_engine` vale `windows-ocr` (por defecto) o `paddle-ocr`, los ids de los proveedores; `windows` y `paddle` se aceptan como alias.
+- **Respaldo:** cualquier falla de PaddleOCR, o una respuesta sin texto, repite la captura con el OCR de Windows y la ventana lo avisa.
+- **Compilación:** el motor está fuera del workspace y se compila con `engines/tikray-ocr/run-cargo.ps1` (fija `RUSTFLAGS` con CRT dinámica; el `.cargo/config.toml` de la raíz fija `crt-static` y una configuración propia no puede deshacerlo). `tikray.exe` sigue con `crt-static`.
+- **Procesamiento:** el motor amplía la imagen hasta 2x y la reduce si pasa de 2,5 megapíxeles (una 4K se procesa a 0,55x; con 8,3 MP el motor pasaba de 1,7 GB), detecta con el preset «pp» de PaddleOCR, descarta regiones con confianza menor que 0,6, las agrupa en líneas por solapamiento vertical, parte una fila donde el hueco horizontal supera 3 veces la altura de línea (columnas) y ordena de izquierda a derecha. Las cajas se devuelven en píxeles de la imagen original.
+- **Idiomas:** solo alfabeto latino (modelo `latin`).
+
 ## Actualizaciones
 
 Solo las conoce el binario (`updates.rs`); el detalle y los motivos están en la [decisión 0009](decisiones/0009-actualizaciones-con-velopack.md).
@@ -289,6 +330,7 @@ Solo las conoce el binario (`updates.rs`); el detalle y los motivos están en la
 | API keys | Administrador de credenciales de Windows |
 | Historial | `%APPDATA%\tikray\history.sqlite3` |
 | Logs | `%LOCALAPPDATA%\tikray-data\logs\` (un archivo por día, `tikray.AAAA-MM-DD.log`, se conservan 7) |
+| Motor PaddleOCR y modelos | junto a `tikray.exe` (`current\tikray-ocr.exe`, `current\models\`); los instala Velopack con la app |
 
 ## Errores y logging
 
@@ -308,8 +350,11 @@ Solo las conoce el binario (`updates.rs`); el detalle y los motivos están en la
 | `tikray-providers` y `-unofficial` | Servidor HTTP simulado (wiremock); en CI nunca se llama a APIs reales |
 | `tikray-storage` | SQLite en memoria y un directorio temporal para el TOML |
 | `tikray-platform-windows` | Mayormente pruebas manuales en Windows 11 |
+| `tikray-ocr-protocol` | Ida y vuelta de cada mensaje, cortes a mitad de mensaje, tamaños inválidos y contadores que mienten |
+| `tikray-ocr-paddle` | El ciclo de vida del proceso con un motor falso (`tikray-ocr-fake`): reutilización, cierre por inactividad, caídas, fallos de arranque y pausa, tiempos agotados (también al escribir), `shutdown` con un pedido en curso, AVX2, DirectML, archivos faltantes, Job Object. Pruebas `#[ignore]` con el motor real sobre `imgs\` (texto, memoria y una captura 4K) |
+| `engines/tikray-ocr` | Orden de las cajas, filtro de confianza, ampliación y conversión BGRA; una prueba `#[ignore]` con los modelos sobre `imgs\`. Se corre con `run-cargo.ps1 test` |
 
-CI en GitHub Actions sobre `windows-latest`: `cargo fmt --check`, `cargo clippy -- -D warnings` y `cargo test`. Los releases se publican aparte, con `release.yml`.
+CI en GitHub Actions sobre `windows-latest`: `cargo fmt --check`, `cargo clippy -- -D warnings` y `cargo test`, más un segundo trabajo en paralelo con lo mismo para `engines/tikray-ocr` (con `run-cargo.ps1`). Los releases se publican aparte, con `release.yml`, que además compila el motor y copia a `dist\` el motor, los modelos (verificados con SHA-256) y las DLL de la CRT.
 
 ## Convenciones
 

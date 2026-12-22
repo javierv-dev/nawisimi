@@ -19,6 +19,7 @@ tikray-core.workspace = true
 tikray-providers.workspace = true
 tikray-providers-unofficial = { workspace = true, optional = true }
 tikray-platform-windows.workspace = true
+tikray-ocr-paddle.workspace = true
 tikray-storage.workspace = true
 anyhow.workspace = true
 directories.workspace = true
@@ -37,3 +38,7 @@ velopack.workspace = true
 [build-dependencies]
 slint-build.workspace = true
 winresource.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

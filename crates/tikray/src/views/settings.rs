@@ -14,8 +14,9 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tikray_core::Lang;
 use tikray_core::settings_schema::{FieldKind, SettingValue, SettingsSchema, SettingsValues};
 use tikray_core::{ProviderDescriptor, TranslateProvider};
+use tikray_ocr_paddle::Unavailable;
 use tikray_platform_windows::hotkeys::Hotkey;
-use tikray_storage::{DEFAULT_UI_SCALE, Shortcuts, ThemeMode, UI_SCALES, UiLanguage};
+use tikray_storage::{DEFAULT_UI_SCALE, OcrEngine, Shortcuts, ThemeMode, UI_SCALES, UiLanguage};
 
 use super::langs::{lang_name, lang_position, langs_in_order};
 use crate::app;
@@ -56,6 +57,43 @@ fn ui_scale_at(index: i32) -> u32 {
         .and_then(|index| UI_SCALES.get(index))
         .copied()
         .unwrap_or(DEFAULT_UI_SCALE)
+}
+
+/// Los motores de OCR, en el orden del selector de `settings-window.slint`.
+const OCR_ENGINES: [OcrEngine; 2] = [OcrEngine::Windows, OcrEngine::Paddle];
+
+/// Posición de `engine` en el selector «Motor de OCR».
+fn ocr_engine_index(engine: OcrEngine) -> i32 {
+    OCR_ENGINES
+        .iter()
+        .position(|candidate| *candidate == engine)
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(0)
+}
+
+/// Motor que corresponde a la posición del selector; una posición inválida da el de por defecto.
+fn ocr_engine_at(index: i32) -> OcrEngine {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| OCR_ENGINES.get(index))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Aviso bajo el selector cuando PaddleOCR no puede funcionar; vacío si puede.
+fn ocr_engine_note(reason: Option<Unavailable>) -> String {
+    match reason {
+        None => String::new(),
+        Some(Unavailable::NoAvx2) => tr(
+            "PaddleOCR no está disponible: el procesador no admite AVX2. Se usa el OCR de Windows.",
+        ),
+        Some(Unavailable::DirectMlMissing) => tr(
+            "PaddleOCR no está disponible: falta DirectML.dll en Windows (viene con Windows 10 1903 o posterior). Se usa el OCR de Windows.",
+        ),
+        Some(Unavailable::EngineMissing | Unavailable::ModelsMissing) => tr(
+            "PaddleOCR no está disponible: faltan tikray-ocr.exe o su carpeta models junto a tikray.exe. Se usa el OCR de Windows.",
+        ),
+    }
 }
 
 /// Cuántos atajos hay, en el orden de [`shortcut_labels`].
@@ -908,6 +946,10 @@ impl SettingsView {
             .unwrap_or(0);
         self.ui.set_voice_index(voice);
         self.ui
+            .set_ocr_engine_index(ocr_engine_index(config.ocr_engine));
+        self.ui
+            .set_ocr_engine_note(ocr_engine_note(app::core().paddle_unavailable()).into());
+        self.ui
             .set_proxy_text(config.proxy.as_deref().unwrap_or_default().into());
         self.ui.set_check_updates(config.check_updates);
         self.ui.set_general_message("".into());
@@ -935,6 +977,7 @@ impl SettingsView {
             .unwrap_or(UiLanguage::System);
         let ui_scale = ui_scale_at(self.ui.get_ui_scale_index());
         let check_updates = self.ui.get_check_updates();
+        let ocr_engine = ocr_engine_at(self.ui.get_ocr_engine_index());
         let voices = registry::tts_descriptors();
         let voice = usize::try_from(self.ui.get_voice_index())
             .ok()
@@ -950,9 +993,12 @@ impl SettingsView {
             config.proxy = proxy;
             config.check_updates = check_updates;
             config.ui_scale = ui_scale;
+            config.ocr_engine = ocr_engine;
         });
         match result {
             Ok(()) => {
+                // Al volver al OCR de Windows, PaddleOCR devuelve su memoria sin esperar.
+                app::core().ocr_engine_changed(ocr_engine);
                 // El idioma se aplica antes de escribir el mensaje: «Guardado.» ya sale en el nuevo.
                 i18n::apply(i18n::resolve(ui_lang));
                 // El tamaño, antes de recolocar la ventana principal: ésta lo lee para su tamaño.
@@ -1877,6 +1923,36 @@ mod tests {
         assert_eq!(ui_scale_index(130), 1);
         assert_eq!(ui_scale_at(-1), DEFAULT_UI_SCALE);
         assert_eq!(ui_scale_at(4), DEFAULT_UI_SCALE);
+    }
+
+    #[test]
+    fn the_ocr_engine_selector_follows_the_list_of_engines() {
+        // El orden del selector de settings-window.slint: Windows y PaddleOCR.
+        assert_eq!(OCR_ENGINES, [OcrEngine::Windows, OcrEngine::Paddle]);
+        for (index, engine) in OCR_ENGINES.into_iter().enumerate() {
+            let index = i32::try_from(index).unwrap();
+            assert_eq!(ocr_engine_index(engine), index);
+            assert_eq!(ocr_engine_at(index), engine);
+        }
+        // Una posición inválida cae en el de por defecto: el OCR de Windows.
+        assert_eq!(ocr_engine_at(-1), OcrEngine::Windows);
+        assert_eq!(ocr_engine_at(2), OcrEngine::Windows);
+        assert_eq!(OcrEngine::default(), OcrEngine::Windows);
+    }
+
+    #[test]
+    fn the_ocr_engine_note_says_why_paddle_cannot_run() {
+        assert_eq!(ocr_engine_note(None), "");
+        assert!(ocr_engine_note(Some(Unavailable::NoAvx2)).contains("AVX2"));
+        assert!(ocr_engine_note(Some(Unavailable::DirectMlMissing)).contains("DirectML.dll"));
+        for missing in [Unavailable::EngineMissing, Unavailable::ModelsMissing] {
+            assert!(ocr_engine_note(Some(missing)).contains("tikray-ocr.exe"));
+        }
+        i18n::with_lang(UiLang::English, || {
+            assert!(
+                ocr_engine_note(Some(Unavailable::NoAvx2)).starts_with("PaddleOCR isn't available")
+            );
+        });
     }
 
     #[test]

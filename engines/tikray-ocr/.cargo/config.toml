@@ -1,0 +1,8 @@
+# Los binarios van al `target\` del repositorio (excluido del antivirus), no a esta carpeta.
+#
+# Aquí NO se puede quitar `crt-static`: el `.cargo/config.toml` de la raíz lo activa y Cargo suma
+# las `rustflags` de todas las configuraciones en vez de reemplazarlas (y rustc da `crt-static` por
+# activo si aparece un `+crt-static` en cualquier lugar). Lo que lo reemplaza es la variable de
+# entorno `RUSTFLAGS`: por eso se compila con `run-cargo.ps1`. Decisión 0011.
+[build]
+target-dir = "../../target/ocr-engine"

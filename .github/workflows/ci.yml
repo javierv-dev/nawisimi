@@ -37,3 +37,30 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # El motor PaddleOCR (decisión 0011) está fuera del workspace y se compila con la CRT dinámica,
+  # que `run-cargo.ps1` fija con RUSTFLAGS; por eso es otro trabajo, en paralelo al anterior. Con
+  # `--locked`, como `release.yml`: un `engines/tikray-ocr/Cargo.lock` desactualizado se nota aquí y
+  # no al subir una etiqueta.
+  # Sin caché a propósito: ONNX Runtime (`ort-sys`) baja su biblioteca a una carpeta fuera de
+  # `target`, y restaurar solo `target` dejaría un enlace roto.
+  engine:
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target-ocr
+    steps:
+      - uses: actions/checkout@v6
+
+      - run: cargo --version
+
+      - run: cargo fmt --manifest-path engines/tikray-ocr/Cargo.toml --check
+      - name: Lints del motor
+        shell: pwsh
+        run: |
+          ./engines/tikray-ocr/run-cargo.ps1 clippy --locked --all-targets '--' -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "clippy falló ($LASTEXITCODE)" }
+      - name: Pruebas del motor
+        shell: pwsh
+        run: |
+          ./engines/tikray-ocr/run-cargo.ps1 test --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo test falló ($LASTEXITCODE)" }

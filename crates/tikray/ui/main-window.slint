@@ -24,6 +24,8 @@ export enum Notice {
     ocr-copied,
     // Atajo de solo OCR: el texto quedó en la entrada, pero no se pudo copiar al portapapeles.
     ocr-copy-failed,
+    // Igual que `ocr-copied`, pero se eligió PaddleOCR, falló o no devolvió texto, y se usó el OCR de Windows.
+    ocr-copied-fallback,
 }
 
 // idle: aún no se traduce nada · done: traducción lista · streaming: llegando · failed: el servicio
@@ -847,6 +849,7 @@ export component MainWindow inherits Window {
                             : root.notice == Notice.image-too-large ? @tr("La región es demasiado grande para el OCR. Elige un área más pequeña.")
                             : root.notice == Notice.no-provider ? @tr("No hay servicios de traducción activos. Activa alguno en la configuración.")
                             : root.notice == Notice.ocr-copy-failed ? @tr("Texto reconocido. No se pudo copiar al portapapeles.")
+                            : root.notice == Notice.ocr-copied-fallback ? @tr("Texto reconocido y copiado al portapapeles. PaddleOCR no pudo leer la captura: se usó el OCR de Windows.")
                             : @tr("Texto reconocido y copiado al portapapeles.");
                         action: root.notice == Notice.no-provider ? @tr("Configurar") : "";
                         action-clicked => { root.settings-clicked(); }

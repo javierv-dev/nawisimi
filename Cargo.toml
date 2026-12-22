@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/*"]
+# El motor de PaddleOCR se compila aparte, con la CRT dinámica (decisión 0011).
+exclude = ["engines/tikray-ocr"]
 resolver = "3"
 
 [workspace.package]
@@ -14,6 +16,8 @@ tikray-providers = { path = "crates/tikray-providers" }
 tikray-platform-windows = { path = "crates/tikray-platform-windows" }
 tikray-providers-unofficial = { path = "crates/tikray-providers-unofficial" }
 tikray-storage = { path = "crates/tikray-storage" }
+tikray-ocr-protocol = { path = "crates/tikray-ocr-protocol" }
+tikray-ocr-paddle = { path = "crates/tikray-ocr-paddle" }
 anyhow = "1"
 async-trait = "0.1"
 directories = "6"

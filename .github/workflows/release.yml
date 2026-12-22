@@ -53,6 +53,16 @@ jobs:
       - name: Compila en release
         run: cargo build --release --locked -p tikray
 
+      # El motor PaddleOCR (decisión 0011) está fuera del workspace y se compila con la CRT dinámica;
+      # `run-cargo.ps1` lo hace. Va a su propia carpeta de salida para no mezclarse con `target`.
+      - name: Compila el motor PaddleOCR
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target-ocr
+        run: |
+          ./engines/tikray-ocr/run-cargo.ps1 build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw "El motor no compiló ($LASTEXITCODE)" }
+
       - name: Instala vpk
         run: dotnet tool install --global vpk --version $env:VPK_VERSION
 
@@ -67,12 +77,18 @@ jobs:
             $global:LASTEXITCODE = 0
           }
 
-      # packDir solo lleva lo que se instala: el exe. `vpk` lo copia a %LOCALAPPDATA%\tikray.
+      # packDir solo lleva lo que se instala: tikray.exe y el motor PaddleOCR con sus modelos y las DLL de
+      # la CRT de Visual C++ (`install-engine.ps1`: descarga los modelos verificando su SHA-256, copia
+      # las DLL de los redistribuibles de Visual Studio del runner y comprueba que el motor arranca).
+      # No se copia DirectML.dll: el motor usa la del sistema. `vpk pack` incluye todo `dist`, con la
+      # carpeta `models`, y solo excluye los .pdb. `vpk` lo copia a %LOCALAPPDATA%\tikray\current.
       - name: Empaqueta
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target\release\tikray.exe dist\
+          ./engines/tikray-ocr/install-engine.ps1 -Destination dist -Engine target-ocr\release\tikray-ocr.exe
+          Get-ChildItem dist -Recurse -File | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.FullName.Substring((Resolve-Path dist).Path.Length + 1) }
           vpk pack `
             --packId tikray `
             --packVersion '${{ steps.version.outputs.version }}' `

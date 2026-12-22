@@ -73,6 +73,9 @@ pub struct AppConfig {
     /// Tamaño de la interfaz, en porcentaje: uno de [`UI_SCALES`]. Se multiplica por la escala de
     /// Windows de cada monitor, así que 115 es «15 % más grande que lo que pide Windows».
     pub ui_scale: u32,
+    /// Motor con el que se reconoce el texto de una captura. Si PaddleOCR no está disponible o
+    /// falla, la app usa el OCR de Windows (decisión 0011).
+    pub ocr_engine: OcrEngine,
     /// Valores no secretos por proveedor: `[provider_settings.openai-compat]`. Los campos
     /// `Secret` del esquema nunca llegan aquí (ver `secrets::save_settings`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -94,6 +97,7 @@ impl fmt::Debug for AppConfig {
             .field("ui_lang", &self.ui_lang)
             .field("check_updates", &self.check_updates)
             .field("ui_scale", &self.ui_scale)
+            .field("ocr_engine", &self.ocr_engine)
             .field("provider_settings", &self.provider_settings)
             .finish()
     }
@@ -114,6 +118,7 @@ impl Default for AppConfig {
             ui_lang: UiLanguage::System,
             check_updates: true,
             ui_scale: DEFAULT_UI_SCALE,
+            ocr_engine: OcrEngine::default(),
             provider_settings: BTreeMap::new(),
         }
     }
@@ -136,6 +141,33 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
+}
+
+/// Motor de OCR que elige el usuario. El OCR de Windows es el de por defecto y el respaldo de
+/// PaddleOCR: ver `docs/decisiones/0011-motor-paddleocr.md`.
+///
+/// En el `config.toml` se guarda con el id estable del proveedor (`windows-ocr`, `paddle-ocr`), como
+/// los demás proveedores. `windows` y `paddle` se leen como alias (así se escribió al principio) y
+/// la próxima vez que se guarda la configuración quedan con el id.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OcrEngine {
+    /// `Windows.Media.Ocr`: rápido y sin memoria extra, pero menos preciso con texto de interfaz.
+    #[default]
+    #[serde(rename = "windows-ocr", alias = "windows")]
+    Windows,
+    /// PaddleOCR en un proceso aparte: más preciso, más lento y con más memoria mientras trabaja.
+    #[serde(rename = "paddle-ocr", alias = "paddle")]
+    Paddle,
+}
+
+impl OcrEngine {
+    /// El id del proveedor de OCR (`OcrProvider::id`): lo que se escribe en el `config.toml`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Windows => "windows-ocr",
+            Self::Paddle => "paddle-ocr",
+        }
+    }
 }
 
 /// Idioma de la interfaz que elige el usuario. Los textos de la app están escritos en español y
@@ -423,6 +455,7 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
     let ui_lang: Option<UiLanguage> = take(&mut table, "ui_lang", "ui_lang", warnings);
     let check_updates: Option<bool> = take(&mut table, "check_updates", "check_updates", warnings);
     let ui_scale: Option<u32> = take(&mut table, "ui_scale", "ui_scale", warnings);
+    let ocr_engine: Option<OcrEngine> = take(&mut table, "ocr_engine", "ocr_engine", warnings);
 
     let shortcuts = match table.remove("shortcuts") {
         Some(Value::Table(shortcuts)) => parse_shortcuts(shortcuts, warnings),
@@ -483,6 +516,7 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
         ui_lang: ui_lang.unwrap_or(defaults.ui_lang),
         check_updates: check_updates.unwrap_or(defaults.check_updates),
         ui_scale: valid_ui_scale(ui_scale, defaults.ui_scale, warnings),
+        ocr_engine: ocr_engine.unwrap_or(defaults.ocr_engine),
         provider_settings,
     }
 }
@@ -610,6 +644,7 @@ mod tests {
             ui_lang: UiLanguage::English,
             check_updates: false,
             ui_scale: 150,
+            ocr_engine: OcrEngine::Paddle,
             provider_settings: BTreeMap::new(),
         };
         config.provider_settings.insert(
@@ -646,6 +681,7 @@ mod tests {
         assert!(text.contains("ui_lang = \"en\""), "{text}");
         assert!(text.contains("check_updates = false"), "{text}");
         assert!(text.contains("ui_scale = 150"), "{text}");
+        assert!(text.contains("ocr_engine = \"paddle-ocr\""), "{text}");
         assert!(text.contains("[shortcuts]"), "{text}");
         assert!(text.contains("[provider_settings.openai-compat]"), "{text}");
         assert!(text.contains("stream = false"), "{text}");
@@ -778,6 +814,82 @@ mod tests {
             assert_eq!(loaded.config.target_lang, Lang::French, "{text}");
             let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
             assert_eq!(keys, ["ui_scale"], "{text}");
+        }
+    }
+
+    #[test]
+    fn ocr_engine_is_windows_by_default_and_reads_both_engines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(AppConfig::default().ocr_engine, OcrEngine::Windows);
+        // Un archivo de una versión anterior, sin la clave: queda en Windows y no avisa.
+        fs::write(&path, "target_lang = \"fr\"\n").unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert_eq!(loaded.config.ocr_engine, OcrEngine::Windows);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+
+        for (text, expected) in [
+            ("windows-ocr", OcrEngine::Windows),
+            ("paddle-ocr", OcrEngine::Paddle),
+        ] {
+            fs::write(&path, format!("ocr_engine = \"{text}\"\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.ocr_engine, expected, "{text}");
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        }
+    }
+
+    #[test]
+    fn the_first_spelling_of_the_ocr_engine_still_loads_and_is_saved_with_the_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (old, expected) in [
+            ("windows", OcrEngine::Windows),
+            ("paddle", OcrEngine::Paddle),
+        ] {
+            fs::write(&path, format!("ocr_engine = \"{old}\"\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.ocr_engine, expected, "{old}");
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+            // Al guardar, queda con el id estable.
+            save(&loaded.config, &path).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(&format!("ocr_engine = \"{}\"", expected.id())),
+                "{text}"
+            );
+            assert!(!text.contains(&format!("\"{old}\"")), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_ocr_engine_ids_are_the_provider_ids() {
+        assert_eq!(OcrEngine::Windows.id(), "windows-ocr");
+        assert_eq!(OcrEngine::Paddle.id(), "paddle-ocr");
+        assert!(is_valid_provider_id(OcrEngine::Windows.id()));
+        assert!(is_valid_provider_id(OcrEngine::Paddle.id()));
+    }
+
+    #[test]
+    fn an_unknown_ocr_engine_falls_back_to_windows_with_one_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // Otro motor que esta versión no conoce, otra capitalización, tipos equivocados y vacío.
+        for text in [
+            "ocr_engine = \"tesseract\"",
+            "ocr_engine = \"Paddle\"",
+            "ocr_engine = \"paddle_ocr\"",
+            "ocr_engine = \"\"",
+            "ocr_engine = 1",
+            "ocr_engine = true",
+        ] {
+            fs::write(&path, format!("target_lang = \"fr\"\n{text}\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.ocr_engine, OcrEngine::Windows, "{text}");
+            // Lo demás se carga igual y el aviso es uno solo.
+            assert_eq!(loaded.config.target_lang, Lang::French, "{text}");
+            let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+            assert_eq!(keys, ["ocr_engine"], "{text}");
         }
     }
 

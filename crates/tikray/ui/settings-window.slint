@@ -209,6 +209,10 @@ export component SettingsWindow inherits Window {
     // 0 = 100 %, 1 = 115 %, 2 = 125 %, 3 = 150 % (el orden de `UI_SCALES` en tikray-storage).
     in-out property <int> ui-scale-index;
     in-out property <int> voice-index;
+    // 0 = OCR de Windows, 1 = PaddleOCR (el orden de `OCR_ENGINES` en settings.rs).
+    in-out property <int> ocr-engine-index;
+    // Por qué PaddleOCR no está disponible (vacío si lo está); solo se muestra al elegirlo.
+    in property <string> ocr-engine-note;
     in-out property <string> proxy-text;
     in-out property <bool> check-updates;
     in property <string> general-message;
@@ -367,6 +371,20 @@ export component SettingsWindow inherits Window {
                         accessible-label: @tr("Voz para leer en voz alta");
                     }
                     Hint { text: @tr("Si la voz elegida falla, se usa la de Windows."); }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: @tr("Motor de OCR"); }
+                    ComboBox {
+                        model: [@tr("Windows (rápido)"), @tr("PaddleOCR (más preciso)")];
+                        current-index <=> root.ocr-engine-index;
+                        accessible-label: @tr("Motor de OCR");
+                    }
+                    Hint { text: @tr("PaddleOCR reconoce mejor el texto de la pantalla, pero es más lento y usa más memoria mientras trabaja; la libera sola unos segundos después. Solo lee alfabeto latino. Si no está disponible o falla, se usa el OCR de Windows."); }
+                    if root.ocr-engine-index == 1 && root.ocr-engine-note != "": Message {
+                        text: root.ocr-engine-note;
+                        is-error: true;
+                    }
                 }
                 VerticalLayout {
                     spacing: 4px;

@@ -139,6 +139,9 @@ msgstr "No translation services are enabled. Enable one in the settings."
 msgid "Texto reconocido. No se pudo copiar al portapapeles."
 msgstr "Text recognized. It couldn't be copied to the clipboard."
 
+msgid "Texto reconocido y copiado al portapapeles. PaddleOCR no pudo leer la captura: se usó el OCR de Windows."
+msgstr "Text recognized and copied to the clipboard. PaddleOCR couldn't read the capture: Windows OCR was used."
+
 msgid "Texto reconocido y copiado al portapapeles."
 msgstr "Text recognized and copied to the clipboard."
 
@@ -236,6 +239,18 @@ msgstr "Voice for reading aloud"
 
 msgid "Si la voz elegida falla, se usa la de Windows."
 msgstr "If the chosen voice fails, the Windows one is used."
+
+msgid "Motor de OCR"
+msgstr "OCR engine"
+
+msgid "Windows (rápido)"
+msgstr "Windows (fast)"
+
+msgid "PaddleOCR (más preciso)"
+msgstr "PaddleOCR (more accurate)"
+
+msgid "PaddleOCR reconoce mejor el texto de la pantalla, pero es más lento y usa más memoria mientras trabaja; la libera sola unos segundos después. Solo lee alfabeto latino. Si no está disponible o falla, se usa el OCR de Windows."
+msgstr "PaddleOCR reads on-screen text better, but it is slower and uses more memory while it works; it frees it by itself a few seconds later. It only reads the Latin alphabet. If it isn't available or fails, Windows OCR is used."
 
 msgid "Proxy"
 msgstr "Proxy"
@@ -492,6 +507,15 @@ msgstr "Translate the selected text"
 msgid "Reconocer y traducir el texto de una región de la pantalla (OCR)"
 msgstr "Recognize and translate the text in a screen region (OCR)"
 
+msgid "PaddleOCR no está disponible: el procesador no admite AVX2. Se usa el OCR de Windows."
+msgstr "PaddleOCR isn't available: the processor doesn't support AVX2. Windows OCR is used."
+
+msgid "PaddleOCR no está disponible: faltan tikray-ocr.exe o su carpeta models junto a tikray.exe. Se usa el OCR de Windows."
+msgstr "PaddleOCR isn't available: tikray-ocr.exe or its models folder is missing next to tikray.exe. Windows OCR is used."
+
+msgid "PaddleOCR no está disponible: falta DirectML.dll en Windows (viene con Windows 10 1903 o posterior). Se usa el OCR de Windows."
+msgstr "PaddleOCR isn't available: DirectML.dll is missing from Windows (it comes with Windows 10 1903 or later). Windows OCR is used."
+
 msgid "La dirección no puede tener espacios."
 msgstr "The address can't contain spaces."
 
@@ -739,3 +763,33 @@ msgstr "the OCR task failed: {}"
 
 msgid "imagen de {}x{} con {} bytes"
 msgstr "image of {}x{} with {} bytes"
+
+msgid "PaddleOCR no está instalado: faltan tikray-ocr.exe o su carpeta models junto a tikray.exe"
+msgstr "PaddleOCR is not installed: tikray-ocr.exe or its models folder is missing next to tikray.exe"
+
+msgid "el procesador no admite AVX2, que PaddleOCR necesita"
+msgstr "the processor does not support AVX2, which PaddleOCR needs"
+
+msgid "el motor de PaddleOCR se cerró de forma inesperada"
+msgstr "the PaddleOCR engine closed unexpectedly"
+
+msgid "el motor de PaddleOCR no respondió a tiempo"
+msgstr "the PaddleOCR engine did not respond in time"
+
+msgid "el motor de PaddleOCR es de otra versión"
+msgstr "the PaddleOCR engine is a different version"
+
+msgid "respuesta no válida del motor de PaddleOCR"
+msgstr "invalid response from the PaddleOCR engine"
+
+msgid "falló PaddleOCR: {}"
+msgstr "PaddleOCR failed: {}"
+
+msgid "no se pudo iniciar el motor de PaddleOCR: {}"
+msgstr "the PaddleOCR engine could not be started: {}"
+
+msgid "falta DirectML.dll en Windows (viene con Windows 10 1903 o posterior), y PaddleOCR la necesita"
+msgstr "DirectML.dll is missing from Windows (it comes with Windows 10 1903 or later), and PaddleOCR needs it"
+
+msgid "el motor de PaddleOCR no arrancó; se volverá a intentar en unos minutos"
+msgstr "the PaddleOCR engine did not start; it will be tried again in a few minutes"

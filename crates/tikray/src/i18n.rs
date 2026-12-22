@@ -234,6 +234,8 @@ pub(crate) const PROVIDER_TEMPLATES: &[&str] = &[
     "falló la tarea de la voz: {}",
     "falló la tarea del OCR: {}",
     "imagen de {}x{} con {} bytes",
+    "falló PaddleOCR: {}",
+    "no se pudo iniciar el motor de PaddleOCR: {}",
 ];
 
 /// Traduce el detalle de un error de proveedor: el mensaje fijo, o una plantilla de

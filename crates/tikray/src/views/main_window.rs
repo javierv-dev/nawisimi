@@ -334,18 +334,29 @@ impl MainWindowView {
 
     /// Abre la ventana sin foco con el texto del OCR en la entrada, traducido. El aviso dice si el
     /// texto quedó en el portapapeles. Sin texto, deja la entrada vacía y muestra `notice`.
-    pub fn show_recognized(self: &Rc<Self>, text: Option<String>, copied: bool, notice: Notice) {
+    pub fn show_recognized(
+        self: &Rc<Self>,
+        text: Option<String>,
+        copied: bool,
+        notice: Notice,
+        used_fallback: bool,
+    ) {
         match text {
             Some(text) => {
                 self.ui.set_source_text(text.into());
                 self.refresh_languages();
                 self.translate();
                 // `translate` limpia el aviso. Que la copia falló importa más que «sin servicios»;
-                // que salió bien, menos.
+                // que salió bien, menos. `used_fallback`: se eligió PaddleOCR y se usó el OCR de
+                // Windows; el aviso lo dice sin dejar de confirmar la copia.
                 if !copied {
                     self.ui.set_notice(Notice::OcrCopyFailed);
                 } else if self.ui.get_notice() == Notice::None {
-                    self.ui.set_notice(Notice::OcrCopied);
+                    self.ui.set_notice(if used_fallback {
+                        Notice::OcrCopiedFallback
+                    } else {
+                        Notice::OcrCopied
+                    });
                 }
             }
             None => self.show_empty(notice),

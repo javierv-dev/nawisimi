@@ -5,18 +5,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use anyhow::Context;
-use tikray_core::ocr::OcrProvider;
+use tikray_core::ocr::OcrImage;
 use tikray_core::settings_schema::{SettingValue, SettingsValues};
 use tikray_core::tts::{AudioOutput, TtsProvider};
 use tikray_core::{Lang, Orchestrator, ProviderError, TranslateProvider};
+use tikray_ocr_paddle::Unavailable;
 use tikray_platform_windows::audio::MediaPlayerOutput;
-use tikray_platform_windows::ocr::WindowsOcr;
 use tikray_storage::{
     AppConfig, CredentialManager, History, HistoryOutcome, HistoryResult, NewHistoryEntry,
-    SecretStore, config,
+    OcrEngine, SecretStore, config,
 };
 use tokio::runtime::Handle;
 
+use crate::ocr::{OcrService, Recognition};
 use crate::registry;
 
 static CORE: OnceLock<Arc<AppCore>> = OnceLock::new();
@@ -55,7 +56,7 @@ pub struct AppCore {
     /// Número de la última lectura pedida o detenida. Una síntesis que termina tarde solo suena si
     /// sigue siendo la última; así no pisa una lectura más nueva ni resucita una detenida.
     speech_generation: Arc<Mutex<u64>>,
-    ocr: Arc<dyn OcrProvider>,
+    ocr: Arc<OcrService>,
 }
 
 struct Translators {
@@ -103,7 +104,7 @@ impl AppCore {
             tts: RwLock::new(tts),
             audio: Arc::new(MediaPlayerOutput::new()),
             speech_generation: Arc::new(Mutex::new(0)),
-            ocr: Arc::new(WindowsOcr::new()),
+            ocr: Arc::new(OcrService::new()),
         }))
     }
 
@@ -214,8 +215,32 @@ impl AppCore {
             .clone()
     }
 
-    pub fn ocr(&self) -> Arc<dyn OcrProvider> {
-        self.ocr.clone()
+    /// Reconoce el texto de una captura con el motor de OCR elegido en la configuración. Si es
+    /// PaddleOCR y falla, lo repite con el OCR de Windows (ver `crate::ocr`).
+    pub async fn recognize_text(&self, image: &OcrImage) -> Recognition {
+        let engine = self
+            .config
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ocr_engine;
+        self.ocr.recognize(engine, image).await
+    }
+
+    /// Por qué PaddleOCR no puede funcionar en este equipo, o `None` si puede (Configuración lo
+    /// avisa al elegirlo).
+    pub fn paddle_unavailable(&self) -> Option<Unavailable> {
+        self.ocr.paddle_unavailable()
+    }
+
+    /// Avisa que se guardó otro motor de OCR: al volver al de Windows, PaddleOCR libera su memoria.
+    pub fn ocr_engine_changed(&self, engine: OcrEngine) {
+        self.ocr.engine_changed(engine);
+    }
+
+    /// Cierra lo que la app tiene abierto fuera de su proceso: el motor de PaddleOCR. Se llama al
+    /// salir, antes de que el actualizador de Velopack reemplace la carpeta de la app.
+    pub fn shutdown(&self) {
+        self.ocr.shutdown();
     }
 
     pub fn audio(&self) -> Arc<dyn AudioOutput> {

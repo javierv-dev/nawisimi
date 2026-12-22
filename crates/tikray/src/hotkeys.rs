@@ -15,6 +15,7 @@ use tikray_platform_windows::selection::{self, Method};
 use crate::Notice;
 use crate::app;
 use crate::i18n::{tr, tr_args};
+use crate::ocr::Recognition;
 use crate::views::capture_overlay::CaptureOverlayView;
 use crate::views::main_window::MainWindowView;
 
@@ -246,21 +247,32 @@ pub fn open_main_window() {
 /// tiempo y largo, pero no el texto.
 pub fn recognize_region(region: Capture) {
     let core = app::core();
-    let ocr = core.ocr();
     core.runtime().spawn(async move {
         let start = Instant::now();
         let (width, height) = (region.width, region.height);
-        let result = match OcrImage::try_from(region) {
-            Ok(image) => ocr.recognize(&image, None).await,
-            Err(error) => Err(error),
+        let recognition = match OcrImage::try_from(region) {
+            Ok(image) => core.recognize_text(&image).await,
+            Err(error) => Recognition {
+                result: Err(error),
+                used_fallback: false,
+            },
         };
+        let used_fallback = recognition.used_fallback;
         let ms = start.elapsed().as_secs_f64() * 1000.0;
-        let (text, notice) = match result {
+        let (text, notice) = match recognition.result {
             Ok(found) => {
                 let text = found.text();
                 let chars = text.chars().count();
                 let lang = found.lang.map_or("?", |lang| lang.code());
-                tracing::info!(lang, width, height, ms, chars, "OCR terminado");
+                tracing::info!(
+                    lang,
+                    width,
+                    height,
+                    ms,
+                    chars,
+                    used_fallback,
+                    "OCR terminado"
+                );
                 let text = Some(text).filter(|text| !text.trim().is_empty());
                 (text, Notice::NoTextRecognized)
             }
@@ -288,7 +300,11 @@ pub fn recognize_region(region: Capture) {
             }
         }
 
-        with_views_later(move |views| views.main.show_recognized(text, copied, notice));
+        with_views_later(move |views| {
+            views
+                .main
+                .show_recognized(text, copied, notice, used_fallback);
+        });
     });
 }
 
