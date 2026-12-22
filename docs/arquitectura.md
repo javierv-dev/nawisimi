@@ -283,7 +283,7 @@ Solo las conoce el binario (`updates.rs`); el detalle y los motivos están en la
 | Configuración, sin secretos | `%APPDATA%\tikray\config.toml` |
 | API keys | Administrador de credenciales de Windows |
 | Historial | `%APPDATA%\tikray\history.sqlite3` |
-| Logs | `%LOCALAPPDATA%\tikray\logs\` (un archivo por día, `tikray.AAAA-MM-DD.log`, se conservan 7) |
+| Logs | `%LOCALAPPDATA%\tikray-data\logs\` (un archivo por día, `tikray.AAAA-MM-DD.log`, se conservan 7) |
 
 ## Errores y logging
 

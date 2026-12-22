@@ -27,7 +27,7 @@ La 1.0 se distribuye como un instalador de Windows y debe actualizarse sola, sin
 - Sin firma de código, Windows SmartScreen puede advertir al descargar y ejecutar el instalador.
 - Si hay una versión descargada y se abre tikray otra vez (por ejemplo desde el menú Inicio con la app ya abierta), `VelopackApp::run` la instala antes de la comprobación de instancia única: cierra la copia abierta y abre la nueva versión. Se acepta: es raro y termina en la versión nueva.
 - Velopack descarga con su propio cliente HTTP: no usa el proxy configurado en tikray. Detrás de un proxy obligatorio, la búsqueda falla y solo queda un `warn` en el log.
-- `%LOCALAPPDATA%\tikray` es la carpeta de instalación y también la de los logs: desinstalar borra los logs. La configuración y el historial están en `%APPDATA%` y se conservan.
+- `%LOCALAPPDATA%\tikray` es solo de Velopack: si existe antes de instalar, el instalador se niega. Por eso los logs van en `%LOCALAPPDATA%\tikray-data\logs` y la configuración y el historial en `%APPDATA%\tikray`; desinstalar no los borra.
 - El ejecutable se compila con el runtime de C estático (`.cargo/config.toml`) para no depender de `VCRUNTIME140.dll`, que un Windows recién instalado puede no tener.
 - Hay que subir la versión de `Cargo.toml` antes de cada tag; el flujo lo verifica.
 - Velopack suma dependencias al binario (HTTP, zip y compresión); se aceptan por no tener que escribir ni mantener un actualizador propio.

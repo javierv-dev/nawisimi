@@ -1,4 +1,4 @@
-//! Logs de la app: un archivo por día en `%LOCALAPPDATA%\tikray\logs\`.
+//! Logs de la app: un archivo por día en `%LOCALAPPDATA%\tikray-data\logs\`.
 //!
 //! Regla de privacidad: ningún log lleva texto del usuario (seleccionado, reconocido, traducido ni
 //! del portapapeles), API keys, URLs con consulta ni valores de configuración de proveedores. Solo
@@ -117,13 +117,14 @@ fn with_network_caps(filter: &str) -> String {
     result
 }
 
-/// Carpeta de logs: `%LOCALAPPDATA%\tikray\logs`. Va en `Local` y no en `Roaming` porque los logs
-/// no deben sincronizarse entre equipos.
+/// Carpeta de logs: `%LOCALAPPDATA%\tikray-data\logs`. Va en `Local` y no en `Roaming` porque los
+/// logs no deben sincronizarse entre equipos. No va en `%LOCALAPPDATA%\tikray`: esa es la carpeta
+/// de instalación de Velopack, y si ya existe el instalador se niega a instalar.
 fn log_directory() -> Option<PathBuf> {
     Some(
         BaseDirs::new()?
             .data_local_dir()
-            .join("tikray")
+            .join("tikray-data")
             .join("logs"),
     )
 }
