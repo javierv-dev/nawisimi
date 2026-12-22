@@ -58,7 +58,8 @@ tikray/
 └── crates/
     ├── tikray/                      # binario
     │   ├── Cargo.toml
-    │   ├── build.rs                 # compila ui/*.slint con slint-build e incrusta lang/
+    │   ├── build.rs                 # compila ui/*.slint con slint-build, incrusta lang/ y el ícono del .exe
+    │   ├── assets/                  # tikray.ico (exe, instalador) y tikray.png; ver su README
     │   ├── lang/
     │   │   └── en/LC_MESSAGES/tikray.po  # traducción al inglés (decisión 0008)
     │   ├── ui/

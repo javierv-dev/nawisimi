@@ -39,6 +39,8 @@ whichlang = "0.1"
 wiremock = "0.6"
 slint = "1.19"
 slint-build = "1.19"
+# Incrusta el ícono y la versión en el .exe (build.rs de tikray). Solo corre al compilar para Windows.
+winresource = "0.1.34"
 windows = "0.101"
 # Instalación y actualizaciones (src/updates.rs). La versión de `vpk` en release.yml debe ser la misma.
 velopack = "1.2.161"

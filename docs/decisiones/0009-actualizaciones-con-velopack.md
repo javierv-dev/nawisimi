@@ -16,6 +16,7 @@ La 1.0 se distribuye como un instalador de Windows y debe actualizarse sola, sin
   3. Al cerrar tikray (bandeja › Salir), `UpdateManager::wait_exit_then_apply_updates(…, restart = false)` lanza el actualizador de Velopack, que espera a que el proceso termine, instala y no reinicia la app. Salir nunca se bloquea ni falla por esto: si el actualizador no arranca, solo queda un aviso en el log.
 - **Si no hay instalación de Velopack** (por ejemplo con `cargo run`) no se hace nada y solo se deja una línea de depuración.
 - **Errores** de red o de Velopack: únicamente un `warn` en el log. Nunca molestan al usuario.
+- **Ícono:** `vpk pack --icon crates/tikray/assets/tikray.ico` lo pone en el instalador y en los accesos directos; el mismo `.ico` se incrusta en `tikray.exe` con `winresource` desde `build.rs`.
 - **Versión:** la de `[workspace.package]` en `Cargo.toml`. El flujo de publicación (`.github/workflows/release.yml`) corre al subir un tag `vX.Y.Z`, falla si el tag y `Cargo.toml` no coinciden, compila en release y publica con `vpk`.
 - **Deltas:** el flujo baja el release anterior (`vpk download github`) para que `vpk pack` genere paquetes delta y las actualizaciones pesen poco. Si no hay releases previos, sigue sin ellos.
 

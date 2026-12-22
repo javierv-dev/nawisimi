@@ -400,6 +400,8 @@ component MenuRow inherits ButtonSurface {
 // Ventana principal sin marco, que se abre junto al cursor.
 export component MainWindow inherits Window {
     title: "tikray";
+    // Ícono de la ventana (la de las demás ventanas es igual). El ícono grande sale del .exe.
+    icon: @image-url("icons/tray.png");
     no-frame: true;
     always-on-top: true;
     // Tamaño fijo (la ventana no se redimensiona): min = max = preferido. El alto sale de las
@@ -609,17 +611,13 @@ export component MainWindow inherits Window {
                             spacing: 8px;
                             VerticalLayout {
                                 alignment: center;
-                                Rectangle {
+                                // El ícono de la app, a 44 px para que se vea nítido con escala 200 %.
+                                Image {
                                     width: 22px;
                                     height: 22px;
-                                    border-radius: 6px;
-                                    background: Theme.accent;
-                                    Text {
-                                        text: "t";
-                                        color: Theme.on-accent;
-                                        font-size: 13px;
-                                        font-weight: 700;
-                                    }
+                                    source: @image-url("icons/logo.png");
+                                    image-rendering: smooth;
+                                    accessible-role: none;
                                 }
                             }
                             Text {

@@ -79,6 +79,7 @@ jobs:
             --packDir dist `
             --mainExe tikray.exe `
             --packTitle tikray `
+            --icon crates/tikray/assets/tikray.ico `
             --outputDir Releases
           if ($LASTEXITCODE -ne 0) { throw "vpk pack falló ($LASTEXITCODE)" }
 
