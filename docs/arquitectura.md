@@ -79,6 +79,7 @@ tikray/
     │           ├── main_window.rs
     │           ├── capture.rs
     │           ├── settings.rs
+    │           ├── scale.rs         # tamaño de la interfaz: escala de Windows × porcentaje (decisión 0010)
     │           └── about.rs
     ├── tikray-core/
     │   └── src/
@@ -265,6 +266,10 @@ El español es el idioma base y el inglés una traducción; el detalle y los mot
 - **Etiquetas de los proveedores:** el esquema las declara en inglés; con la interfaz en español se traducen con una tabla de `views/settings.rs` y en inglés se muestran tal cual.
 - **Mensajes de los proveedores:** los crates de proveedores escriben sus errores en español; la interfaz los busca en el `.po` (sección «Mensajes de los proveedores y del sistema»). Los que llevan un dato en medio (`el servicio no devolvió JSON válido (línea {}, columna {})`) se reconocen por plantilla (`PROVIDER_TEMPLATES` en `i18n.rs`) y conservan el dato. Lo que escribe el servicio o el sistema se muestra sin traducir.
 - **Control:** una prueba (`i18n/tests.rs`) revisa que cada `@tr` y cada `tr("…")` tenga traducción y que el `.po` no tenga frases sobrantes.
+
+## Tamaño de la interfaz
+
+`ui_scale` en `config.toml` (100, 115 por defecto, 125 o 150) agranda texto, controles y ventanas a la vez: cada ventana usa la escala de Windows de su monitor por ese porcentaje, menos la capa del OCR. La lógica está en `views/scale.rs` y `views/mod.rs`; el mecanismo, la evidencia del código de Slint y las limitaciones, en la [decisión 0010](decisiones/0010-tamano-de-la-interfaz.md).
 
 ## Actualizaciones
 

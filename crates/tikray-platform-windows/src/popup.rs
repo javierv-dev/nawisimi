@@ -6,7 +6,8 @@
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -45,6 +46,17 @@ impl Rect {
     }
 }
 
+/// Un monitor: su área y su escala.
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorArea {
+    /// Monitor completo, en píxeles físicos.
+    pub bounds: Rect,
+    /// Área de trabajo del monitor, sin la barra de tareas, en píxeles físicos.
+    pub work_area: Rect,
+    /// Escala del monitor: 1.0 a 96 ppp, 1.25 a 120 ppp.
+    pub scale: f32,
+}
+
 /// Dónde está el cursor y cómo es el monitor que lo contiene.
 #[derive(Debug, Clone, Copy)]
 pub struct CursorMonitor {
@@ -57,12 +69,42 @@ pub struct CursorMonitor {
     pub scale: f32,
 }
 
+impl CursorMonitor {
+    /// El monitor, sin la posición del cursor.
+    pub fn area(&self) -> MonitorArea {
+        MonitorArea {
+            bounds: self.bounds,
+            work_area: self.work_area,
+            scale: self.scale,
+        }
+    }
+}
+
 pub fn cursor_monitor() -> Option<CursorMonitor> {
     let mut point = POINT::default();
     // SAFETY: `point` es una variable local válida durante la llamada.
     unsafe { GetCursorPos(&mut point) }.ok()?;
     // SAFETY: MonitorFromPoint no recibe punteros; con DEFAULTTONEAREST siempre devuelve un monitor.
     let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+    let area = monitor_area(monitor)?;
+    Some(CursorMonitor {
+        cursor: (point.x, point.y),
+        bounds: area.bounds,
+        work_area: area.work_area,
+        scale: area.scale,
+    })
+}
+
+/// El monitor donde está la ventana (el que más la contiene). Al abrir una ventana sirve el del
+/// cursor, que es adonde se va a centrar; con la ventana ya abierta, este.
+pub fn window_monitor(raw: isize) -> Option<MonitorArea> {
+    // SAFETY: MonitorFromWindow no recibe punteros; con DEFAULTTONEAREST siempre devuelve un
+    // monitor, incluso si el HWND ya no existe.
+    let monitor = unsafe { MonitorFromWindow(hwnd(raw), MONITOR_DEFAULTTONEAREST) };
+    monitor_area(monitor)
+}
+
+fn monitor_area(monitor: HMONITOR) -> Option<MonitorArea> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -74,8 +116,7 @@ pub fn cursor_monitor() -> Option<CursorMonitor> {
     let (mut dpi_x, mut dpi_y) = (96, 96);
     // SAFETY: las salidas son variables locales; si la llamada falla se queda la escala 1.0.
     let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
-    Some(CursorMonitor {
-        cursor: (point.x, point.y),
+    Some(MonitorArea {
         bounds: info.rcMonitor.into(),
         work_area: info.rcWork.into(),
         scale: dpi_x as f32 / 96.0,

@@ -225,6 +225,12 @@ msgstr "“Same as Windows” uses Spanish if Windows is in Spanish and English 
 msgid "Tema"
 msgstr "Theme"
 
+msgid "Tamaño de la interfaz"
+msgstr "Interface size"
+
+msgid "Agranda o achica el texto, los controles y las ventanas, sobre la escala de Windows de cada monitor. Se aplica al guardar."
+msgstr "Makes the text, controls and windows larger or smaller, on top of the Windows scale of each monitor. Applied when you save."
+
 msgid "Voz para leer en voz alta"
 msgstr "Voice for reading aloud"
 

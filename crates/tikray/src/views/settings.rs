@@ -15,7 +15,7 @@ use tikray_core::Lang;
 use tikray_core::settings_schema::{FieldKind, SettingValue, SettingsSchema, SettingsValues};
 use tikray_core::{ProviderDescriptor, TranslateProvider};
 use tikray_platform_windows::hotkeys::Hotkey;
-use tikray_storage::{Shortcuts, ThemeMode, UiLanguage};
+use tikray_storage::{DEFAULT_UI_SCALE, Shortcuts, ThemeMode, UI_SCALES, UiLanguage};
 
 use super::langs::{lang_name, lang_position, langs_in_order};
 use crate::app;
@@ -36,6 +36,27 @@ fn theme_names() -> [String; 3] {
 /// Los idiomas de la interfaz, en el orden del selector de `settings-window.slint`.
 const UI_LANGUAGES: [UiLanguage; 3] =
     [UiLanguage::System, UiLanguage::Spanish, UiLanguage::English];
+
+/// Posición de `percent` en el selector «Tamaño de la interfaz» (el orden de [`UI_SCALES`]). Un
+/// porcentaje que no está en la lista cae en el de por defecto.
+fn ui_scale_index(percent: u32) -> i32 {
+    UI_SCALES
+        .iter()
+        .position(|candidate| *candidate == percent)
+        .or_else(|| UI_SCALES.iter().position(|d| *d == DEFAULT_UI_SCALE))
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(0)
+}
+
+/// Porcentaje que corresponde a la posición del selector; una posición inválida da el de por
+/// defecto.
+fn ui_scale_at(index: i32) -> u32 {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| UI_SCALES.get(index))
+        .copied()
+        .unwrap_or(DEFAULT_UI_SCALE)
+}
 
 /// Cuántos atajos hay, en el orden de [`shortcut_labels`].
 const SHORTCUT_COUNT: usize = 3;
@@ -725,7 +746,7 @@ fn strings(items: impl IntoIterator<Item = impl AsRef<str>>) -> ModelRc<SharedSt
 impl SettingsView {
     fn new() -> Result<Rc<Self>, slint::PlatformError> {
         let ui = SettingsWindow::new()?;
-        super::watch_secondary_theme(&ui);
+        super::setup_secondary_window(&ui);
         let services = Rc::new(VecModel::default());
         ui.set_services(services.clone().into());
         let view = Rc::new(Self {
@@ -873,6 +894,7 @@ impl SettingsView {
                 .and_then(|index| i32::try_from(index).ok())
                 .unwrap_or(0),
         );
+        self.ui.set_ui_scale_index(ui_scale_index(config.ui_scale));
         // Una voz desconocida cae en la de Windows, igual que `app::build_tts`.
         let voice = voices
             .iter()
@@ -911,6 +933,7 @@ impl SettingsView {
             .and_then(|index| UI_LANGUAGES.get(index))
             .copied()
             .unwrap_or(UiLanguage::System);
+        let ui_scale = ui_scale_at(self.ui.get_ui_scale_index());
         let check_updates = self.ui.get_check_updates();
         let voices = registry::tts_descriptors();
         let voice = usize::try_from(self.ui.get_voice_index())
@@ -926,11 +949,15 @@ impl SettingsView {
             config.tts_provider = voice.to_owned();
             config.proxy = proxy;
             config.check_updates = check_updates;
+            config.ui_scale = ui_scale;
         });
         match result {
             Ok(()) => {
                 // El idioma se aplica antes de escribir el mensaje: «Guardado.» ya sale en el nuevo.
                 i18n::apply(i18n::resolve(ui_lang));
+                // El tamaño, antes de recolocar la ventana principal: ésta lo lee para su tamaño.
+                super::scale::set_percent(ui_scale);
+                super::scale_changed();
                 self.refresh_language();
                 self.set_general_message(&tr("Guardado."), false);
                 super::main_window::config_changed();
@@ -1835,6 +1862,21 @@ mod tests {
         for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
             assert!(THEMES.contains(&mode));
         }
+    }
+
+    #[test]
+    fn the_size_selector_follows_the_list_of_sizes() {
+        // El orden del selector de settings-window.slint: 100 %, 115 %, 125 % y 150 %.
+        assert_eq!(UI_SCALES, [100, 115, 125, 150]);
+        for (index, percent) in UI_SCALES.into_iter().enumerate() {
+            let index = i32::try_from(index).unwrap();
+            assert_eq!(ui_scale_index(percent), index);
+            assert_eq!(ui_scale_at(index), percent);
+        }
+        // Lo que no está en la lista cae en 115 %, que es la posición 1.
+        assert_eq!(ui_scale_index(130), 1);
+        assert_eq!(ui_scale_at(-1), DEFAULT_UI_SCALE);
+        assert_eq!(ui_scale_at(4), DEFAULT_UI_SCALE);
     }
 
     #[test]

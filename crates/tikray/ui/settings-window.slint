@@ -187,7 +187,7 @@ component ServiceListItem inherits Rectangle {
 export component SettingsWindow inherits Window {
     title: @tr("Configuración de tikray");
     icon: @image-url("icons/tray.png");
-    preferred-width: 860px;
+    preferred-width: 860px + Theme.constraints-refresh;
     preferred-height: 620px;
     min-width: 700px;
     min-height: 460px;
@@ -206,6 +206,8 @@ export component SettingsWindow inherits Window {
     // 0 = según Windows, 1 = español, 2 = inglés (el orden de `UI_LANGUAGES` en settings.rs).
     in-out property <int> ui-language-index;
     in-out property <int> theme-index;
+    // 0 = 100 %, 1 = 115 %, 2 = 125 %, 3 = 150 % (el orden de `UI_SCALES` en tikray-storage).
+    in-out property <int> ui-scale-index;
     in-out property <int> voice-index;
     in-out property <string> proxy-text;
     in-out property <bool> check-updates;
@@ -344,6 +346,17 @@ export component SettingsWindow inherits Window {
                         current-index <=> root.theme-index;
                         accessible-label: @tr("Tema");
                     }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: @tr("Tamaño de la interfaz"); }
+                    ComboBox {
+                        // Son porcentajes: se ven igual en cualquier idioma, por eso no llevan @tr.
+                        model: ["100 %", "115 %", "125 %", "150 %"];
+                        current-index <=> root.ui-scale-index;
+                        accessible-label: @tr("Tamaño de la interfaz");
+                    }
+                    Hint { text: @tr("Agranda o achica el texto, los controles y las ventanas, sobre la escala de Windows de cada monitor. Se aplica al guardar."); }
                 }
                 VerticalLayout {
                     spacing: 4px;

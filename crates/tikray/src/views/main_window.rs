@@ -19,6 +19,7 @@ use tikray_core::{Lang, Orchestrator, ProviderError, TranslateEvent, TranslateRe
 use tikray_platform_windows::clipboard;
 use tikray_platform_windows::popup::{self, Rect};
 
+use super::{Fit, scale};
 use crate::app::{self, BrokenProvider};
 use crate::i18n::{self, tr, tr_args};
 use crate::ui::{CardData, CardState, Theme};
@@ -107,6 +108,8 @@ pub struct MainWindowView {
     state: RefCell<State>,
     copied_timer: Timer,
     speak_timer: Timer,
+    /// Tamaño en píxeles que `place_centered` le pidió a la ventana (ver `scale::FixedSize`).
+    size_guard: scale::FixedSize,
 }
 
 /// Conecta un callback de la ventana con un método de la vista sin repetir el `Weak`.
@@ -130,6 +133,7 @@ impl MainWindowView {
             state: RefCell::new(State::default()),
             copied_timer: Timer::default(),
             speak_timer: Timer::default(),
+            size_guard: scale::FixedSize::default(),
         });
         VIEW.with(|cell| *cell.borrow_mut() = Rc::downgrade(&view));
 
@@ -167,30 +171,65 @@ impl MainWindowView {
             v.place_centered();
         });
 
+        // Tamaño de la interfaz. La ventana se dimensiona y se coloca sola (`place_centered`), así
+        // que aquí solo cambia su escala.
+        views::watch_scale(&view.ui, Fit::SelfSized);
+
         // Con foco, la ventana se comporta como un menú: se oculta al hacer clic en otra app,
         // salvo que esté fijada.
         let weak = Rc::downgrade(&view);
-        view.ui.window().on_winit_window_event(move |_, event| {
-            match event {
-                WindowEvent::Focused(false) => with_view(&weak, |view| {
-                    if view.takes_focus.get() && !view.ui.get_pinned() {
-                        view.hide();
+        view.ui
+            .window()
+            .on_winit_window_event(move |window, event| {
+                match event {
+                    // Windows cambió la escala de la ventana (otro monitor, o la de la pantalla): Slint
+                    // recibe esa escala por el porcentaje de la interfaz y winit dimensiona la
+                    // ventana por su cuenta. Este aviso llega después de lo que haya pedido
+                    // `place_centered` (winit lo guarda mientras el manejador está ocupado): el
+                    // tamaño pedido ya no vale y se vuelve a fijar cuando winit termine.
+                    WindowEvent::ScaleFactorChanged { .. } => {
+                        let mut handled = false;
+                        with_view(&weak, |view| {
+                            view.size_guard.forget();
+                            view.fix_size_after_scale_change();
+                            handled =
+                                views::handle_system_scale_change(&view.ui, event, Fit::SelfSized);
+                        });
+                        if handled {
+                            return EventResult::PreventDefault;
+                        }
                     }
-                }),
-                // Abierta sin foco (selección u OCR), un clic dentro significa que el usuario
-                // quiere editar: la ventana toma el foco para que el teclado llegue a ella.
-                WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
-                    ..
-                } => with_view(&weak, |view| {
-                    if !view.takes_focus.get() {
-                        view.take_focus_on_click();
+                    // Slint pide a winit un tamaño lógico cuando recalcula las restricciones de la
+                    // ventana y winit lo convierte con la escala de Windows sola: se vuelve a pedir el
+                    // tamaño exacto en píxeles.
+                    WindowEvent::Resized(_) => {
+                        let mut handled = false;
+                        with_view(&weak, |view| {
+                            handled = view.size_guard.guard(window, event);
+                        });
+                        if handled {
+                            return EventResult::PreventDefault;
+                        }
                     }
-                }),
-                _ => {}
-            }
-            EventResult::Propagate
-        });
+                    WindowEvent::Focused(false) => with_view(&weak, |view| {
+                        if view.takes_focus.get() && !view.ui.get_pinned() {
+                            view.hide();
+                        }
+                    }),
+                    // Abierta sin foco (selección u OCR), un clic dentro significa que el usuario
+                    // quiere editar: la ventana toma el foco para que el teclado llegue a ella.
+                    WindowEvent::MouseInput {
+                        state: ElementState::Pressed,
+                        ..
+                    } => with_view(&weak, |view| {
+                        if !view.takes_focus.get() {
+                            view.take_focus_on_click();
+                        }
+                    }),
+                    _ => {}
+                }
+                EventResult::Propagate
+            });
 
         view.refresh_from_config();
         Ok(view)
@@ -204,6 +243,10 @@ impl MainWindowView {
             // Abrir la ventana para escribir no viene de una selección: no hay nada que avisar.
             self.ui.set_notice(Notice::None);
         }
+        // La escala va antes que todo: el alto de la ventana y su tamaño en píxeles dependen de
+        // ella. Casi siempre ya está al día (no hace nada); la ventana nativa nace con la escala
+        // de Windows sola.
+        views::apply_scale(&self.ui, Fit::SelfSized);
         // Primero las tarjetas y los avisos: el alto de la ventana sale de ellos.
         self.refresh_from_config();
         self.place_centered();
@@ -232,6 +275,11 @@ impl MainWindowView {
                     return;
                 };
                 view.hwnd.set(Some(hwnd));
+                // La primera vez, Slint dimensionó la ventana a su manera (con las restricciones,
+                // que convierte con la escala de Windows sola). Desde aquí, el tamaño exacto en
+                // píxeles lo pone `place_centered`, antes de mostrarla.
+                views::apply_scale(&view.ui, Fit::SelfSized);
+                view.place_centered();
                 popup::set_no_activate(hwnd, !take_focus);
                 popup::show(hwnd, take_focus);
                 if take_focus {
@@ -320,25 +368,67 @@ impl MainWindowView {
         let Some(monitor) = popup::cursor_monitor() else {
             return;
         };
+        // La escala de Slint es la del monitor por el tamaño de la interfaz (la misma que recibe la
+        // ventana en `views::apply_scale`): con ella, el alto lógico por la escala son los píxeles
+        // reales y el máximo lógico es lo que cabe en el monitor.
+        let scale = scale::effective_scale(monitor.scale, scale::percent());
         self.ui
-            .set_max_window_height(max_logical_height(monitor.work_area, monitor.scale));
-        let (width, height) = (self.ui.get_window_width(), self.ui.get_window_height());
-        let size = (
-            (width * monitor.scale).round() as i32,
-            (height * monitor.scale).round() as i32,
-        );
+            .set_max_window_height(max_logical_height(monitor.work_area, scale));
+        let size = self.pixel_size(scale);
         let (x, y) = popup::centered_origin(size, monitor.work_area);
+        // Antes de pedir el tamaño: si la ventana cambia de monitor, winit cambia su tamaño por la
+        // escala nueva. El aviso de ese cambio le llega a Slint más tarde, cuando este manejador
+        // termina (ver `fix_size_after_scale_change`).
         self.ui.window().set_position(PhysicalPosition::new(x, y));
         // Slint aplica el nuevo alto en la siguiente vuelta del event loop; si la ventana ya existe,
         // se pide ahora para que no se vea un instante con el alto anterior.
         if self.hwnd.get().is_some() {
             // En físicos, con la escala del monitor del cursor: `LogicalSize` usaría la del monitor
             // donde estaba la ventana, y no coincidiría con el tamaño usado para centrarla.
-            self.ui.window().set_size(PhysicalSize::new(
-                u32::try_from(size.0).unwrap_or(0),
-                u32::try_from(size.1).unwrap_or(0),
-            ));
+            self.size_guard.set(
+                self.ui.window(),
+                PhysicalSize::new(
+                    u32::try_from(size.0).unwrap_or(0),
+                    u32::try_from(size.1).unwrap_or(0),
+                ),
+            );
         }
+    }
+
+    /// Tamaño de la ventana en píxeles con la escala `scale`: su tamaño lógico por la escala.
+    fn pixel_size(&self, scale: f32) -> (i32, i32) {
+        window_pixels(
+            self.ui.get_window_width(),
+            self.ui.get_window_height(),
+            scale,
+        )
+    }
+
+    /// Vuelve a fijar el tamaño en píxeles cuando winit termina de atender un cambio de escala de
+    /// Windows. Si la ventana está oculta no hay nada que fijar: `place_centered` lo hará al
+    /// mostrarla.
+    fn fix_size_after_scale_change(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        Timer::single_shot(Duration::ZERO, move || {
+            with_view(&weak, |view| {
+                let window = view.ui.window();
+                if !view.is_visible() {
+                    return;
+                }
+                let Some(system) = scale::system_scale(window) else {
+                    return;
+                };
+                let (width, height) =
+                    view.pixel_size(scale::effective_scale(system, scale::percent()));
+                view.size_guard.set(
+                    window,
+                    PhysicalSize::new(
+                        u32::try_from(width).unwrap_or(0),
+                        u32::try_from(height).unwrap_or(0),
+                    ),
+                );
+            });
+        });
     }
 
     /// Avisa que algún atajo no se pudo registrar; vacío lo quita.
@@ -1163,6 +1253,16 @@ fn with_current(action: impl FnOnce(&Rc<MainWindowView>)) {
     }
 }
 
+/// Cambió el tamaño de la interfaz: si la ventana principal está abierta, se vuelve a dimensionar y
+/// centrar ya, con la escala nueva. La llama `views::scale_changed`. Hilo de la UI.
+pub(super) fn scale_changed() {
+    with_current(|view| {
+        if view.is_visible() {
+            view.place_centered();
+        }
+    });
+}
+
 /// Avisa a la ventana principal que la configuración cambió (idiomas, servicios, tema). La llama
 /// la ventana de configuración después de guardar. Se puede llamar desde cualquier hilo.
 pub fn config_changed() {
@@ -1184,6 +1284,14 @@ fn service_card(id: &'static str, fallback_name: &str, state: CardState) -> Card
         state,
         ..CardData::default()
     }
+}
+
+/// Tamaño en píxeles de una ventana de `width` × `height` píxeles lógicos con la escala `scale`.
+fn window_pixels(width: f32, height: f32, scale: f32) -> (i32, i32) {
+    (
+        (width * scale).round() as i32,
+        (height * scale).round() as i32,
+    )
 }
 
 /// Alto máximo de la ventana en píxeles lógicos: el área de trabajo del monitor (sin la barra de
@@ -1341,6 +1449,37 @@ mod tests {
         assert_eq!(max_logical_height(work, 1.0), 1040.0);
         assert_eq!(max_logical_height(work, 1.25), 832.0);
         assert_eq!(max_logical_height(work, 2.0), 520.0);
+    }
+
+    #[test]
+    fn the_height_limit_uses_the_scale_of_the_window_with_the_interface_size() {
+        // Con 100 % de tamaño la escala es la de Windows: nada cambia.
+        let work = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        assert_eq!(
+            max_logical_height(work, scale::effective_scale(1.25, 100)),
+            832.0
+        );
+        // Con 125 % de tamaño a 1,25: escala 1,5625 y 1040 / 1,5625 = 665,6.
+        let limit = max_logical_height(work, scale::effective_scale(1.25, 125));
+        assert!((limit - 665.6).abs() < 0.01, "{limit}");
+        // Y la ventana de ese alto lógico, ya en píxeles, no pasa del área de trabajo.
+        assert!((limit * 1.5625).round() <= 1040.0);
+    }
+
+    #[test]
+    fn the_window_size_in_pixels_is_its_logical_size_times_the_scale() {
+        // 125 % de Windows por 115 %: 460 × 1,4375 = 661,25, que se redondea a 661.
+        assert_eq!(window_pixels(460.0, 300.0, 1.4375), (661, 431));
+        assert_eq!(window_pixels(460.0, 300.0, 1.25), (575, 375));
+        assert_eq!(
+            window_pixels(460.0, 300.0, scale::effective_scale(1.0, 150)),
+            (690, 450)
+        );
     }
 
     #[test]

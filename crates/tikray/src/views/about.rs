@@ -52,7 +52,7 @@ pub(super) fn refresh_theme() {
 
 fn create() -> Result<AboutWindow, slint::PlatformError> {
     let window = AboutWindow::new()?;
-    super::watch_secondary_theme(&window);
+    super::setup_secondary_window(&window);
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_license(env!("CARGO_PKG_LICENSE").into());
     window.set_repository(repository().unwrap_or_default().into());

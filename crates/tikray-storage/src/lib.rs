@@ -15,7 +15,8 @@ pub mod secrets;
 mod paths;
 
 pub use config::{
-    AppConfig, ConfigValue, ConfigWarning, LoadedConfig, Shortcuts, ThemeMode, UiLanguage,
+    AppConfig, ConfigValue, ConfigWarning, DEFAULT_UI_SCALE, LoadedConfig, Shortcuts, ThemeMode,
+    UI_SCALES, UiLanguage,
 };
 pub use error::StorageError;
 pub use history::{

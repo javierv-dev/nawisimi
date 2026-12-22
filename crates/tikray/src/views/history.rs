@@ -83,7 +83,7 @@ struct HistoryView {
 impl HistoryView {
     fn new() -> Result<Rc<Self>, slint::PlatformError> {
         let ui = HistoryWindow::new()?;
-        super::watch_secondary_theme(&ui);
+        super::setup_secondary_window(&ui);
         ui.on_filter_changed(|| with_view(HistoryView::reload));
         ui.on_toggle_favorite(|index| with_view(|view| view.toggle_favorite(index)));
         ui.on_delete_entry(|index| with_view(|view| view.delete_entry(index)));

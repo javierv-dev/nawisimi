@@ -4,6 +4,13 @@
 export global Theme {
     // La pone Rust según la configuración (sistema, claro u oscuro).
     in-out property <bool> dark;
+    // Rust la alterna entre 0 y 0,001 px al cambiar la escala de una ventana secundaria, y cada una
+    // la suma a su ancho preferido. Slint solo vuelve a calcular los límites de tamaño de la
+    // ventana nativa (en píxeles físicos) cuando cambian sus restricciones, y con otra escala los
+    // valores lógicos son los mismos. Un cambio de 0,001 px no mueve nada y obliga a recalcularlos
+    // (`views::refresh_size_limits`, decisión 0010). No sirve en la ventana principal, cuyo mínimo y
+    // máximo son iguales: ahí el ancho preferido queda fijado por ellos.
+    in-out property <length> constraints-refresh: 0px;
     out property <color> window: dark ? #1f1f1f : #f3f3f3;
     out property <color> card: dark ? #2a2a2a : #ffffff;
     out property <color> card-hover: dark ? #323232 : #f7f7f7;

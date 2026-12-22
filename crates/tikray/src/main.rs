@@ -76,6 +76,8 @@ fn main() -> Result<(), slint::PlatformError> {
         .map_err(|error| slint::PlatformError::Other(error.to_string()))?;
     app::init(runtime.handle().clone())
         .map_err(|error| slint::PlatformError::Other(format!("{error:#}")))?;
+    // Antes de crear ninguna ventana: cada una toma de aquí su escala (decisión 0010).
+    views::scale::set_percent(app::core().config().ui_scale);
 
     // Respaldo de «traducir selección» en terminales (ver `clipboard_watch`). Vive toda la app; si no
     // arranca, la app sigue sin el respaldo.

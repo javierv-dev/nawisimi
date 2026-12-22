@@ -34,6 +34,13 @@ const PERSIST_RETRY_DELAY: Duration = Duration::from_millis(50);
 const HEADER: &str = "# Configuración de Tikray.\n\
 # Las API keys no se guardan aquí: están en el Administrador de credenciales de Windows.\n\n";
 
+/// Tamaños de la interfaz que se pueden elegir, en porcentaje. Es la lista del selector de
+/// Configuración › General; cualquier otro valor del archivo se descarta.
+pub const UI_SCALES: [u32; 4] = [100, 115, 125, 150];
+/// Tamaño de la interfaz por defecto: un poco más grande que lo que da Windows, que en 100 % se
+/// ve chico (decisión 0010).
+pub const DEFAULT_UI_SCALE: u32 = 115;
+
 /// Configuración de la app. Las claves del TOML son los nombres de los campos (snake_case).
 ///
 /// Debe haber un único `AppConfig` compartido por toda la app (por ejemplo, detrás de un
@@ -63,6 +70,9 @@ pub struct AppConfig {
     /// Buscar versiones nuevas al arrancar y descargarlas en segundo plano (se instalan al cerrar
     /// la app). Si falta en el archivo, vale `true`: una config anterior a este ajuste no cambia.
     pub check_updates: bool,
+    /// Tamaño de la interfaz, en porcentaje: uno de [`UI_SCALES`]. Se multiplica por la escala de
+    /// Windows de cada monitor, así que 115 es «15 % más grande que lo que pide Windows».
+    pub ui_scale: u32,
     /// Valores no secretos por proveedor: `[provider_settings.openai-compat]`. Los campos
     /// `Secret` del esquema nunca llegan aquí (ver `secrets::save_settings`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -83,6 +93,7 @@ impl fmt::Debug for AppConfig {
             .field("theme", &self.theme)
             .field("ui_lang", &self.ui_lang)
             .field("check_updates", &self.check_updates)
+            .field("ui_scale", &self.ui_scale)
             .field("provider_settings", &self.provider_settings)
             .finish()
     }
@@ -102,6 +113,7 @@ impl Default for AppConfig {
             theme: ThemeMode::System,
             ui_lang: UiLanguage::System,
             check_updates: true,
+            ui_scale: DEFAULT_UI_SCALE,
             provider_settings: BTreeMap::new(),
         }
     }
@@ -410,6 +422,7 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
     let theme: Option<ThemeMode> = take(&mut table, "theme", "theme", warnings);
     let ui_lang: Option<UiLanguage> = take(&mut table, "ui_lang", "ui_lang", warnings);
     let check_updates: Option<bool> = take(&mut table, "check_updates", "check_updates", warnings);
+    let ui_scale: Option<u32> = take(&mut table, "ui_scale", "ui_scale", warnings);
 
     let shortcuts = match table.remove("shortcuts") {
         Some(Value::Table(shortcuts)) => parse_shortcuts(shortcuts, warnings),
@@ -469,7 +482,26 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
         theme: theme.unwrap_or(defaults.theme),
         ui_lang: ui_lang.unwrap_or(defaults.ui_lang),
         check_updates: check_updates.unwrap_or(defaults.check_updates),
+        ui_scale: valid_ui_scale(ui_scale, defaults.ui_scale, warnings),
         provider_settings,
+    }
+}
+
+/// Un tamaño que no está en [`UI_SCALES`] (por ejemplo, uno que se escribió a mano) vuelve al de
+/// por defecto: una escala rara dejaría la interfaz inutilizable. Un valor que ya se descartó por
+/// su tipo (`take` avisó) llega aquí como `None` y no vuelve a avisar.
+fn valid_ui_scale(value: Option<u32>, default: u32, warnings: &mut Vec<ConfigWarning>) -> u32 {
+    match value {
+        Some(scale) if UI_SCALES.contains(&scale) => scale,
+        Some(_) => {
+            warn(
+                warnings,
+                "ui_scale",
+                "debe ser 100, 115, 125 o 150; se usa el de por defecto",
+            );
+            default
+        }
+        None => default,
     }
 }
 
@@ -577,6 +609,7 @@ mod tests {
             theme: ThemeMode::Dark,
             ui_lang: UiLanguage::English,
             check_updates: false,
+            ui_scale: 150,
             provider_settings: BTreeMap::new(),
         };
         config.provider_settings.insert(
@@ -612,6 +645,7 @@ mod tests {
         assert!(text.contains("alternate_lang = \"zh-Hant\""), "{text}");
         assert!(text.contains("ui_lang = \"en\""), "{text}");
         assert!(text.contains("check_updates = false"), "{text}");
+        assert!(text.contains("ui_scale = 150"), "{text}");
         assert!(text.contains("[shortcuts]"), "{text}");
         assert!(text.contains("[provider_settings.openai-compat]"), "{text}");
         assert!(text.contains("stream = false"), "{text}");
@@ -702,6 +736,49 @@ mod tests {
         assert!(loaded.config.check_updates);
         let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
         assert_eq!(keys, ["check_updates"]);
+    }
+
+    #[test]
+    fn ui_scale_is_115_by_default_and_reads_every_listed_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(AppConfig::default().ui_scale, 115);
+        // Un archivo de una versión anterior, sin la clave: queda en 115 y no avisa.
+        fs::write(&path, "target_lang = \"fr\"\n").unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert_eq!(loaded.config.ui_scale, DEFAULT_UI_SCALE);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+
+        for scale in UI_SCALES {
+            fs::write(&path, format!("ui_scale = {scale}\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.ui_scale, scale);
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        }
+    }
+
+    #[test]
+    fn an_unlisted_ui_scale_falls_back_to_115_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // Fuera de la lista, cero, negativo, decimal, texto y tipo equivocado.
+        for text in [
+            "ui_scale = 130",
+            "ui_scale = 0",
+            "ui_scale = 400",
+            "ui_scale = -115",
+            "ui_scale = 1.15",
+            "ui_scale = \"115\"",
+            "ui_scale = true",
+        ] {
+            fs::write(&path, format!("target_lang = \"fr\"\n{text}\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.ui_scale, 115, "{text}");
+            // Lo demás se carga igual y el aviso es uno solo.
+            assert_eq!(loaded.config.target_lang, Lang::French, "{text}");
+            let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+            assert_eq!(keys, ["ui_scale"], "{text}");
+        }
     }
 
     #[test]

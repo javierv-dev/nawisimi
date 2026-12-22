@@ -51,7 +51,7 @@ component Chip inherits ButtonSurface {
 export component HistoryWindow inherits Window {
     title: @tr("Historial de tikray");
     icon: @image-url("icons/tray.png");
-    preferred-width: 580px;
+    preferred-width: 580px + Theme.constraints-refresh;
     preferred-height: 680px;
     min-width: 440px;
     min-height: 360px;
