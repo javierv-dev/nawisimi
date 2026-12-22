@@ -5451,7 +5451,7 @@ dependencies = [
 
 [[package]]
 name = "tikray"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5476,7 +5476,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -5489,7 +5489,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-ocr-paddle"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "image",
@@ -5507,7 +5507,7 @@ version = "0.1.0"
 
 [[package]]
 name = "tikray-platform-windows"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "tikray-core",
@@ -5518,7 +5518,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-providers"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5532,7 +5532,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-providers-unofficial"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5548,7 +5548,7 @@ dependencies = [
 
 [[package]]
 name = "tikray-storage"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "directories",
  "keyring",
