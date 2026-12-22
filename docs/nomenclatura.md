@@ -79,6 +79,10 @@ Cambiar una frase en español cambia su clave: la traducción al inglés queda m
 
 Un id de proveedor no se renombra: está guardado en la configuración y el historial de los usuarios.
 
+## Ejecutables
+
+Todo ejecutable propio se llama `tikray.exe` o `tikray-<función>.exe`, con la función en kebab-case: `tikray-ocr.exe`. Así una sola regla con comodín (`tikray*.exe`) los identifica, por ejemplo en una excepción del antivirus. `Update.exe` es de Velopack y no se puede renombrar.
+
 ## Git
 
 - **Commits:** Conventional Commits, prefijo en inglés y mensaje en español. Ejemplo: `feat: agrega el proveedor de DeepL`.
