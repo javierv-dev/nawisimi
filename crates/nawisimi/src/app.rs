@@ -376,6 +376,14 @@ pub fn error_kind(error: &ProviderError) -> &'static str {
     }
 }
 
+/// Código HTTP del error para los logs, si lo tiene: solo el número, nunca el mensaje.
+pub fn error_status(error: &ProviderError) -> Option<u16> {
+    match error {
+        ProviderError::Api { status, .. } => Some(*status),
+        _ => None,
+    }
+}
+
 /// Crea los servicios activos. El proxy global llega a cada uno como `proxy_url`.
 fn build_translators(
     runtime: &Handle,

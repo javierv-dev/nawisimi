@@ -402,6 +402,30 @@ struct ErrorBody {
 #[derive(Deserialize)]
 struct ApiError {
     message: String,
+    /// OpenRouter pone aquí el código HTTP; otros servicios, un texto (`invalid_api_key`) o nada.
+    #[serde(default)]
+    code: serde_json::Value,
+}
+
+impl ApiError {
+    /// El código HTTP real de un error que llega dentro de un stream ya abierto con 200.
+    fn status(&self) -> Option<u16> {
+        self.code
+            .as_u64()
+            .and_then(|code| u16::try_from(code).ok())
+            .filter(|code| (400..600).contains(code))
+    }
+}
+
+fn api_error(status: u16, message: &str, secrets: &[&str]) -> ProviderError {
+    match status {
+        401 | 403 => ProviderError::Auth,
+        429 => ProviderError::RateLimited,
+        _ => ProviderError::Api {
+            status,
+            message: safe_excerpt(message, secrets, 200),
+        },
+    }
 }
 
 #[async_trait::async_trait]
@@ -453,17 +477,8 @@ impl TranslateProvider for OpenAiCompat {
 
         let status = response.status();
         if !status.is_success() {
-            return Err(match status.as_u16() {
-                401 | 403 => ProviderError::Auth,
-                429 => ProviderError::RateLimited,
-                code => {
-                    let text = response.text().await.unwrap_or_default();
-                    ProviderError::Api {
-                        status: code,
-                        message: safe_excerpt(&error_message(&text), &secrets, 200),
-                    }
-                }
-            });
+            let text = response.text().await.unwrap_or_default();
+            return Err(api_error(status.as_u16(), &error_message(&text), &secrets));
         }
 
         let mut stream_state = StreamState::default();
@@ -512,10 +527,8 @@ impl StreamState {
             ProviderError::InvalidResponse(safe_excerpt(&error.to_string(), secrets, 200))
         })?;
         if let Some(error) = chunk.error {
-            return Err(ProviderError::Api {
-                status,
-                message: safe_excerpt(&error.message, secrets, 200),
-            });
+            let status = error.status().unwrap_or(status);
+            return Err(api_error(status, &error.message, secrets));
         }
         if let Some(content) = chunk
             .choices
@@ -750,6 +763,28 @@ mod tests {
                 .mount(&server)
                 .await;
             let (result, _) = run(&provider(&server, None)).await;
+            assert_eq!(result.unwrap_err(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_inside_the_stream_keeps_its_own_status() {
+        let error = |code: serde_json::Value| {
+            let chunk = json!({ "error": { "message": "caído", "code": code } });
+            format!("data: {chunk}\n\n")
+        };
+        let api = |status| ProviderError::Api {
+            status,
+            message: "caído".into(),
+        };
+        for (code, expected) in [
+            (json!(503), api(503)),
+            (json!(429), ProviderError::RateLimited),
+            // Sin un código HTTP queda el de la respuesta.
+            (json!("server_error"), api(200)),
+            (json!(null), api(200)),
+        ] {
+            let (result, _) = translate_body(error(code)).await;
             assert_eq!(result.unwrap_err(), expected);
         }
     }

@@ -793,3 +793,15 @@ msgstr "DirectML.dll is missing from Windows (it comes with Windows 10 1903 or l
 
 msgid "el motor de PaddleOCR no arrancó; se volverá a intentar en unos minutos"
 msgstr "the PaddleOCR engine did not start; it will be tried again in a few minutes"
+
+msgid "El modelo no está disponible en este momento (error {}). Prueba de nuevo o elige otro en la configuración del servicio."
+msgstr "The model is not available right now (error {}). Try again or choose another one in the service settings."
+
+msgid "El servicio no está disponible en este momento (error {}). Prueba de nuevo en unos minutos."
+msgstr "The service is not available right now (error {}). Try again in a few minutes."
+
+msgid "El servicio está tardando en responder."
+msgstr "The service is taking a while to respond."
+
+msgid "El servicio está tardando en responder. Puedes seguir esperando o probar con otro modelo o servicio."
+msgstr "The service is taking a while to respond. You can keep waiting or try another model or service."

@@ -34,6 +34,9 @@ fn auto_label() -> String {
 const PREVIEW_CHARS: usize = 200;
 /// Cuánto dura el ícono de «copiado».
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
+/// Cuánto espera una tarjeta sin recibir texto antes de avisar que el servicio tarda. No cancela:
+/// un modelo de razonamiento puede pensar bastante antes de responder.
+const SLOW_AFTER: Duration = Duration::from_secs(15);
 /// Cada cuánto se busca un clic fuera de la ventana abierta sin foco.
 const OUTSIDE_CLICK_POLL: Duration = Duration::from_millis(30);
 
@@ -56,6 +59,13 @@ struct CardRun {
     /// Se cortó al ocultar la ventana (su `outcome` es el aviso de «cancelada»): no cuenta como un
     /// resultado para el historial.
     cancelled: bool,
+}
+
+impl CardRun {
+    /// Sigue en curso y todavía no llegó nada de texto.
+    fn is_waiting(&self) -> bool {
+        self.outcome.is_none() && self.streamed.is_empty()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -763,6 +773,7 @@ impl MainWindowView {
         self.ui.set_menu(0);
         self.cards.set_vec(rows);
         self.refresh_languages();
+        self.watch_slow(generation, 0);
         orchestrator.translate(request, move |update| send_update(generation, 0, update));
     }
 
@@ -809,12 +820,46 @@ impl MainWindowView {
         };
         self.update_row(index, |row| {
             row.state = CardState::Streaming;
+            row.slow = false;
             set_body(row, "");
             row.time = "".into();
         });
+        self.watch_slow(generation, run_id);
         single.translate(request, move |update| {
             send_update(generation, run_id, update)
         });
+    }
+
+    /// Si pasa `SLOW_AFTER` sin que llegue texto, avisa en las tarjetas del intento `run`.
+    fn watch_slow(self: &Rc<Self>, generation: u64, run: u64) {
+        let weak = Rc::downgrade(self);
+        Timer::single_shot(SLOW_AFTER, move || {
+            with_view(&weak, |view| view.mark_slow(generation, run));
+        });
+    }
+
+    fn mark_slow(&self, generation: u64, run: u64) {
+        let waiting: Vec<(usize, &'static str)> = {
+            let state = self.state.borrow();
+            if state.generation != generation {
+                return;
+            }
+            state
+                .runs
+                .iter()
+                .enumerate()
+                .filter(|(_, card)| card.run == run && card.is_waiting())
+                .map(|(index, card)| (index, card.provider_id))
+                .collect()
+        };
+        for (index, provider) in waiting {
+            tracing::info!(
+                provider,
+                seconds = SLOW_AFTER.as_secs(),
+                "el servicio aún no responde"
+            );
+            self.update_row(index, |row| row.slow = true);
+        }
     }
 
     /// Aplica un evento de un servicio a su tarjeta. Descarta los de traducciones o intentos viejos.
@@ -840,7 +885,10 @@ impl MainWindowView {
                 card.streamed.push_str(&delta);
                 let body = card.streamed.clone();
                 drop(state);
-                self.update_row(index, |row| set_body(row, &body));
+                self.update_row(index, |row| {
+                    row.slow = false;
+                    set_body(row, &body);
+                });
             }
             TranslateEvent::Done { text } => {
                 let elapsed = card.started.elapsed();
@@ -856,6 +904,7 @@ impl MainWindowView {
                 drop(state);
                 self.update_row(index, |row| {
                     row.state = CardState::Done;
+                    row.slow = false;
                     set_body(row, &text);
                     row.time = format_seconds(elapsed).into();
                 });
@@ -865,13 +914,16 @@ impl MainWindowView {
                 tracing::warn!(
                     provider,
                     kind = app::error_kind(&error),
+                    status = app::error_status(&error),
+                    ms = card.started.elapsed().as_millis(),
                     "traducción fallida"
                 );
-                let message = friendly_error(&error);
+                let message = friendly_error(provider, &error);
                 card.outcome = Some(Err(message.clone()));
                 drop(state);
                 self.update_row(index, |row| {
                     row.state = CardState::Failed;
+                    row.slow = false;
                     set_body(row, &message);
                     row.time = "".into();
                 });
@@ -929,6 +981,15 @@ impl MainWindowView {
                 .filter(|(_, run)| run.outcome.is_none())
                 .map(|(index, _)| index)
                 .collect();
+            for &index in &unfinished {
+                let run = &state.runs[index];
+                tracing::info!(
+                    provider = run.provider_id,
+                    chars = run.streamed.chars().count(),
+                    ms = run.started.elapsed().as_millis(),
+                    "traducción cancelada"
+                );
+            }
             if mark_cancelled && !unfinished.is_empty() {
                 // `recorded` queda como está: una traducción cortada no se guardó, y si el usuario
                 // reintenta las tarjetas cortadas, `record_if_finished` la guardará entonces.
@@ -954,6 +1015,7 @@ impl MainWindowView {
             for index in unfinished {
                 self.update_row(index, |row| {
                     row.state = CardState::Failed;
+                    row.slow = false;
                     set_body(row, &message);
                     row.time = "".into();
                 });
@@ -1380,7 +1442,7 @@ fn preview_of(text: &str) -> String {
 
 fn broken_card(broken: &BrokenProvider) -> CardData {
     let (badge, color) = badge_for(&broken.id, &broken.display_name);
-    let message = friendly_error(&broken.error);
+    let message = friendly_error(&broken.id, &broken.error);
     CardData {
         id: broken.id.as_str().into(),
         name: broken.display_name.as_str().into(),
@@ -1428,8 +1490,22 @@ fn format_seconds(elapsed: Duration) -> String {
 }
 
 /// Mensaje para la tarjeta: dice qué hacer, sin detalles técnicos que el usuario no pueda usar.
-fn friendly_error(error: &ProviderError) -> String {
+fn friendly_error(provider: &str, error: &ProviderError) -> String {
     match error {
+        ProviderError::Api { status, message } if is_unavailable(*status, message) => {
+            // Solo este servicio deja elegir el modelo.
+            if provider == "openai-compat" {
+                tr_args(
+                    "El modelo no está disponible en este momento (error {}). Prueba de nuevo o elige otro en la configuración del servicio.",
+                    &[status],
+                )
+            } else {
+                tr_args(
+                    "El servicio no está disponible en este momento (error {}). Prueba de nuevo en unos minutos.",
+                    &[status],
+                )
+            }
+        }
         ProviderError::Network(_) => {
             tr("No hay conexión con el servicio. Revisa tu red o el proxy.")
         }
@@ -1455,6 +1531,14 @@ fn friendly_error(error: &ProviderError) -> String {
         }
         other => i18n::error_text(other),
     }
+}
+
+/// El servicio, o el servidor que hay detrás de él, está caído o saturado. «Provider returned error»
+/// es el aviso genérico de OpenRouter cuando falla el servidor del modelo, a veces con un 404; con
+/// un 400 el problema es la petición. Los demás errores conservan su mensaje porque puede ser útil
+/// (Ollama explica en un 500 que falta memoria).
+fn is_unavailable(status: u16, message: &str) -> bool {
+    matches!(status, 502..=504) || (status != 400 && message.trim() == "Provider returned error")
 }
 
 #[cfg(test)]
@@ -1531,31 +1615,85 @@ mod tests {
 
     #[test]
     fn errors_tell_the_user_what_to_do() {
-        let network = friendly_error(&ProviderError::Network("https://x?q=secreto".into()));
+        let network = friendly_error(
+            "deepl",
+            &ProviderError::Network("https://x?q=secreto".into()),
+        );
         assert!(network.contains("red") && !network.contains("secreto"));
-        let config = friendly_error(&ProviderError::Config("falta la API key".into()));
+        let config = friendly_error("deepl", &ProviderError::Config("falta la API key".into()));
         assert_eq!(
             config,
             "Falta la API key. Complétalo en la configuración del servicio."
         );
-        assert!(friendly_error(&ProviderError::Auth).contains("API key"));
+        assert!(friendly_error("deepl", &ProviderError::Auth).contains("API key"));
+    }
+
+    #[test]
+    fn an_unavailable_model_says_so_and_other_errors_keep_their_detail() {
+        let show = |provider: &str, status, message: &str| {
+            friendly_error(
+                provider,
+                &ProviderError::Api {
+                    status,
+                    message: message.into(),
+                },
+            )
+        };
+        for status in [404, 500, 503] {
+            let text = show("openai-compat", status, "Provider returned error");
+            assert!(text.starts_with("El modelo no está disponible"), "{text}");
+            assert!(text.contains(&status.to_string()), "{text}");
+        }
+        assert!(show("deepl", 503, "busy").starts_with("El servicio no está disponible"));
+        // La petición o la configuración están mal: el detalle es lo que ayuda.
+        for (status, detail) in [
+            (400, "Provider returned error"),
+            (404, "No endpoints found for x"),
+            (500, "model requires more system memory"),
+        ] {
+            let text = show("openai-compat", status, detail);
+            assert!(text.contains(detail), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_card_waits_only_until_the_first_text_or_the_end() {
+        let mut run = CardRun {
+            provider_id: "openai-compat",
+            run: 0,
+            started: Instant::now(),
+            streamed: String::new(),
+            outcome: None,
+            cancelled: false,
+        };
+        assert!(run.is_waiting());
+        run.streamed.push('a');
+        assert!(!run.is_waiting());
+        run.streamed.clear();
+        run.outcome = Some(Err("falló".into()));
+        assert!(!run.is_waiting());
     }
 
     #[test]
     fn texts_follow_the_interface_language() {
         i18n::with_lang(i18n::UiLang::English, || {
             assert_eq!(format_seconds(Duration::from_millis(640)), "0.6 s");
-            let config = friendly_error(&ProviderError::Config("falta la API key".into()));
+            let config = friendly_error("deepl", &ProviderError::Config("falta la API key".into()));
             assert_eq!(
                 config,
                 "The API key is missing. Complete it in the service settings."
             );
-            let api = friendly_error(&ProviderError::Api {
-                status: 503,
-                message: "busy".into(),
-            });
-            assert_eq!(api, "The service responded with 503: busy");
-            assert!(friendly_error(&ProviderError::Auth).starts_with("The service rejected"));
+            let api = friendly_error(
+                "deepl",
+                &ProviderError::Api {
+                    status: 400,
+                    message: "busy".into(),
+                },
+            );
+            assert_eq!(api, "The service responded with 400: busy");
+            assert!(
+                friendly_error("deepl", &ProviderError::Auth).starts_with("The service rejected")
+            );
             assert_eq!(auto_label(), "Detect language");
         });
     }

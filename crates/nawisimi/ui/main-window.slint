@@ -56,6 +56,8 @@ export struct CardData {
     body: string,
     // `body` en una sola línea, para la fila colapsada del acordeón.
     preview: string,
+    // Sigue en curso y pasó un buen rato sin que llegue texto.
+    slow: bool,
     speaking: bool,
     copied: bool,
 }
@@ -213,7 +215,7 @@ component ResultCard inherits Rectangle {
             // Colapsada: vista previa en una línea, recortada con «…». Ancho preferido 0 para que
             // el nombre no ceda espacio y el sobrante se lo lleve este texto.
             if root.collapsed: Text {
-                text: root.data.preview;
+                text: root.data.slow ? @tr("El servicio está tardando en responder.") : root.data.preview;
                 font-size: 13px;
                 color: root.has-error ? Theme.error : Theme.muted;
                 vertical-alignment: center;
@@ -259,6 +261,12 @@ component ResultCard inherits Rectangle {
             height: CardMetrics.body;
             VerticalLayout {
                 alignment: start;
+                if root.data.slow: Text {
+                    text: @tr("El servicio está tardando en responder. Puedes seguir esperando o probar con otro modelo o servicio.");
+                    wrap: word-wrap;
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
                 Text {
                     // La barra marca que el texto sigue llegando.
                     text: root.data.state == CardState.idle ? @tr("La traducción aparecerá aquí.")
