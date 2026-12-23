@@ -55,6 +55,10 @@ pub struct AppConfig {
     pub alternate_lang: Lang,
     /// Ids de proveedores de traducción activos, en el orden en que se muestran.
     pub enabled_providers: Vec<String>,
+    /// Orden de todos los servicios en la configuración, activos o no: así, activar uno no lo
+    /// cambia de lugar. Vacío (una config anterior a este ajuste) es «primero los activos».
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub provider_order: Vec<String>,
     /// URL del proxy HTTP, único y global: la app la entrega a los proveedores como `proxy_url`
     /// antes de crearlos. No debe llevar usuario ni clave (este archivo no es un lugar seguro
     /// para ellos): [`load_with_warnings`] avisa si los trae. Cuando se implemente, la clave del
@@ -90,6 +94,7 @@ impl fmt::Debug for AppConfig {
             .field("target_lang", &self.target_lang)
             .field("alternate_lang", &self.alternate_lang)
             .field("enabled_providers", &self.enabled_providers)
+            .field("provider_order", &self.provider_order)
             .field("proxy", &self.proxy.as_deref().map(redact_proxy))
             .field("shortcuts", &self.shortcuts)
             .field("tts_provider", &self.tts_provider)
@@ -111,6 +116,7 @@ impl Default for AppConfig {
             // Un solo servicio de entrada, que funciona sin API key; el usuario suma más desde la
             // configuración para comparar traducciones.
             enabled_providers: vec!["google-web".to_owned()],
+            provider_order: Vec::new(),
             proxy: None,
             shortcuts: Shortcuts::default(),
             tts_provider: "edge-tts".to_owned(),
@@ -449,6 +455,8 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
         "enabled_providers",
         warnings,
     );
+    let provider_order: Option<Vec<String>> =
+        take(&mut table, "provider_order", "provider_order", warnings);
     let proxy: Option<String> = take(&mut table, "proxy", "proxy", warnings);
     let tts_provider: Option<String> = take(&mut table, "tts_provider", "tts_provider", warnings);
     let theme: Option<ThemeMode> = take(&mut table, "theme", "theme", warnings);
@@ -505,7 +513,10 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
         target_lang: target_lang.unwrap_or(defaults.target_lang),
         alternate_lang: alternate_lang.unwrap_or(defaults.alternate_lang),
         enabled_providers: providers.map_or(defaults.enabled_providers, |ids| {
-            sanitize_provider_ids(ids, warnings)
+            sanitize_provider_ids(ids, "enabled_providers", warnings)
+        }),
+        provider_order: provider_order.map_or(defaults.provider_order, |ids| {
+            sanitize_provider_ids(ids, "provider_order", warnings)
         }),
         proxy,
         shortcuts,
@@ -569,13 +580,17 @@ pub(crate) fn is_valid_provider_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-fn sanitize_provider_ids(ids: Vec<String>, warnings: &mut Vec<ConfigWarning>) -> Vec<String> {
+fn sanitize_provider_ids(
+    ids: Vec<String>,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Vec<String> {
     let mut clean: Vec<String> = Vec::with_capacity(ids.len());
     for id in ids {
         if !is_valid_provider_id(&id) {
             warn(
                 warnings,
-                "enabled_providers",
+                key,
                 format!("el id «{id}» no es kebab-case; se ignora"),
             );
         } else if !clean.contains(&id) {
@@ -633,6 +648,7 @@ mod tests {
             target_lang: Lang::Japanese,
             alternate_lang: Lang::ChineseTraditional,
             enabled_providers: vec!["deepl".into(), "openai-compat".into()],
+            provider_order: vec!["deepl".into(), "google-web".into(), "openai-compat".into()],
             proxy: Some("http://127.0.0.1:7890".into()),
             shortcuts: Shortcuts {
                 open_window: "Ctrl+Alt+T".into(),
@@ -918,6 +934,7 @@ target_lang = "klingon"
 alternate_lang = "de"
 future_option = true
 enabled_providers = ["deepl", "Bad_Id", "deepl", "openai-compat"]
+provider_order = ["google-web", "Otro_Id", "deepl", "google-web"]
 proxy = "  "
 
 [shortcuts]
@@ -940,6 +957,7 @@ x = 1
         assert_eq!(config.target_lang, Lang::Spanish);
         assert_eq!(config.alternate_lang, Lang::German);
         assert_eq!(config.enabled_providers, ["deepl", "openai-compat"]);
+        assert_eq!(config.provider_order, ["google-web", "deepl"]);
         assert_eq!(config.proxy, None);
         assert_eq!(
             config.shortcuts.open_window,
@@ -957,6 +975,7 @@ x = 1
             "target_lang",
             "future_option",
             "enabled_providers",
+            "provider_order",
             "shortcuts.open_window",
             "shortcuts.mystery",
             "provider_settings.openai-compat.list",

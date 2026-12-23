@@ -15,7 +15,9 @@ use nawisimi_core::settings_schema::{FieldKind, SettingValue, SettingsSchema, Se
 use nawisimi_core::{ProviderDescriptor, TranslateProvider};
 use nawisimi_ocr_paddle::Unavailable;
 use nawisimi_platform_windows::hotkeys::Hotkey;
-use nawisimi_storage::{DEFAULT_UI_SCALE, OcrEngine, Shortcuts, ThemeMode, UI_SCALES, UiLanguage};
+use nawisimi_storage::{
+    AppConfig, DEFAULT_UI_SCALE, OcrEngine, Shortcuts, ThemeMode, UI_SCALES, UiLanguage,
+};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::langs::{lang_name, lang_position, langs_in_order};
@@ -356,67 +358,81 @@ struct ServiceEntry {
     enabled: bool,
 }
 
-/// Primero los activos, en el orden de la configuración; luego los demás, en el del registro. Un
-/// id activo que este binario no conoce (por ejemplo, de una edición con más servicios) se omite.
-fn ordered_services(enabled: &[String], all: &[&str]) -> Vec<ServiceEntry> {
+/// Los servicios que este binario conoce (`all`), en el orden guardado. Los que no están en él van
+/// después: primero los activos y luego los demás, en el orden del registro.
+///
+/// La ventana principal usa el orden de `enabled_providers`. Si no coincide con el guardado (un
+/// archivo editado a mano), manda ese: los activos se reparten los lugares que ya ocupan.
+fn ordered_services(config: &AppConfig, all: &[&str]) -> Vec<ServiceEntry> {
+    let enabled = &config.enabled_providers;
     let mut list: Vec<ServiceEntry> = Vec::new();
-    for id in enabled {
-        if all.contains(&id.as_str()) && !list.iter().any(|entry| entry.id == *id) {
+    let candidates = config.provider_order.iter().chain(enabled);
+    for id in candidates.map(String::as_str).chain(all.iter().copied()) {
+        if all.contains(&id) && !list.iter().any(|entry| entry.id == id) {
             list.push(ServiceEntry {
-                id: id.clone(),
-                enabled: true,
+                id: id.to_owned(),
+                enabled: enabled.iter().any(|candidate| candidate == id),
             });
         }
     }
-    for id in all {
-        if !list.iter().any(|entry| entry.id == *id) {
-            list.push(ServiceEntry {
-                id: (*id).to_owned(),
-                enabled: false,
-            });
+    let mut active: Vec<&String> = Vec::new();
+    for id in enabled {
+        if all.contains(&id.as_str()) && !active.contains(&id) {
+            active.push(id);
         }
+    }
+    for (entry, id) in list.iter_mut().filter(|entry| entry.enabled).zip(active) {
+        entry.id.clone_from(id);
     }
     list
 }
 
-/// Activa (al final de la lista) o desactiva un servicio. Los ids desconocidos no se tocan: son
-/// del usuario aunque esta edición no los incluya.
-fn set_enabled(enabled: &mut Vec<String>, id: &str, on: bool) {
-    if on {
-        if !enabled.iter().any(|candidate| candidate == id) {
-            enabled.push(id.to_owned());
-        }
-    } else {
-        enabled.retain(|candidate| candidate != id);
+/// Guarda la lista en la configuración. Los ids activos que este binario no conoce se conservan,
+/// al final: son del usuario aunque esta edición no los incluya.
+fn store_services(config: &mut AppConfig, list: Vec<ServiceEntry>, all: &[&str]) {
+    let unknown: Vec<String> = config
+        .enabled_providers
+        .iter()
+        .filter(|id| !all.contains(&id.as_str()))
+        .cloned()
+        .collect();
+    config.enabled_providers = list
+        .iter()
+        .filter(|entry| entry.enabled)
+        .map(|entry| entry.id.clone())
+        .chain(unknown)
+        .collect();
+    config.provider_order = list.into_iter().map(|entry| entry.id).collect();
+}
+
+/// Activa o desactiva un servicio sin cambiarlo de lugar.
+fn set_enabled(config: &mut AppConfig, id: &str, on: bool, all: &[&str]) {
+    let mut list = ordered_services(config, all);
+    if let Some(entry) = list.iter_mut().find(|entry| entry.id == id) {
+        entry.enabled = on;
+        store_services(config, list, all);
     }
 }
 
-/// Mueve un servicio activo `delta` lugares (-1 sube, 1 baja) entre los activos que `known`
-/// reconoce. Devuelve `false` si ya está en el borde.
-fn move_enabled(
-    enabled: &mut [String],
-    id: &str,
-    delta: i32,
-    known: impl Fn(&str) -> bool,
-) -> bool {
-    let positions: Vec<usize> = (0..enabled.len())
-        .filter(|&index| known(&enabled[index]))
-        .collect();
-    let Some(current) = positions.iter().position(|&index| enabled[index] == id) else {
+/// Sube (`delta` negativo) o baja un lugar un servicio, activo o no. Devuelve `false` si ya está
+/// en el borde.
+fn move_service(config: &mut AppConfig, id: &str, delta: i32, all: &[&str]) -> bool {
+    let mut list = ordered_services(config, all);
+    let Some(current) = list.iter().position(|entry| entry.id == id) else {
         return false;
     };
     let target = if delta < 0 {
         current.checked_sub(1)
     } else {
-        Some(current + 1).filter(|&next| next < positions.len())
+        Some(current + 1).filter(|&next| next < list.len())
     };
     let Some(target) = target else {
         return false;
     };
-    enabled.swap(positions[current], positions[target]);
+    list.swap(current, target);
+    store_services(config, list, all);
     true
 }
-
 // ---------------------------------------------------------------------------------------------
 // Formulario de un servicio (lógica pura)
 // ---------------------------------------------------------------------------------------------
@@ -1051,8 +1067,7 @@ impl SettingsView {
         let broken = app::core().broken_providers();
         let state = self.state.borrow();
         let all: Vec<&str> = state.translators.iter().map(|d| d.id).collect();
-        let ordered = ordered_services(&config.enabled_providers, &all);
-        let enabled_count = ordered.iter().filter(|entry| entry.enabled).count();
+        let ordered = ordered_services(&config, &all);
         // El registro es fijo para la ventana. Actualizar el modelo conserva los controles
         // existentes y evita perder el foco al elegir otro formulario.
         for (position, entry) in ordered.iter().enumerate() {
@@ -1067,8 +1082,8 @@ impl SettingsView {
                 enabled: entry.enabled,
                 selected: state.selected.as_deref() == Some(entry.id.as_str()),
                 needs_setup: entry.enabled && broken.iter().any(|b| b.id == entry.id),
-                can_move_up: entry.enabled && position > 0,
-                can_move_down: entry.enabled && position + 1 < enabled_count,
+                can_move_up: position > 0,
+                can_move_down: position + 1 < ordered.len(),
             };
             match self.services.row_data(position) {
                 Some(previous) if previous != row => self.services.set_row_data(position, row),
@@ -1189,10 +1204,17 @@ impl SettingsView {
         }
     }
 
+    /// Ids de todos los servicios de traducción de este binario.
+    fn service_ids(&self) -> Vec<&'static str> {
+        let state = self.state.borrow();
+        state.translators.iter().map(|d| d.id).collect()
+    }
+
     fn toggle_service(&self, index: i32, on: bool) {
         let Some(id) = self.row_id(index) else { return };
+        let all = self.service_ids();
         let result = app::core().update_config(|config| {
-            set_enabled(&mut config.enabled_providers, id.as_str(), on);
+            set_enabled(config, id.as_str(), on, &all);
         });
         match result {
             Ok(()) => super::main_window::config_changed(),
@@ -1206,21 +1228,10 @@ impl SettingsView {
 
     fn move_service(&self, index: i32, delta: i32) {
         let Some(id) = self.row_id(index) else { return };
-        let known: Vec<&'static str> = self
-            .state
-            .borrow()
-            .translators
-            .iter()
-            .map(|d| d.id)
-            .collect();
+        let all = self.service_ids();
         let mut moved = false;
         let result = app::core().update_config(|config| {
-            moved = move_enabled(
-                &mut config.enabled_providers,
-                id.as_str(),
-                delta,
-                |candidate| known.contains(&candidate),
-            );
+            moved = move_service(config, id.as_str(), delta, &all);
         });
         match result {
             Ok(()) => {
@@ -1666,49 +1677,79 @@ mod tests {
         list.iter().map(|id| (*id).to_owned()).collect()
     }
 
-    #[test]
-    fn enabled_services_come_first_in_config_order() {
-        let list = ordered_services(
-            &ids(&["deepl", "google-web"]),
-            &["google-web", "deepl", "x"],
-        );
-        let summary: Vec<(&str, bool)> = list.iter().map(|e| (e.id.as_str(), e.enabled)).collect();
-        assert_eq!(
-            summary,
-            [("deepl", true), ("google-web", true), ("x", false)]
-        );
+    fn services(order: &[&str], enabled: &[&str]) -> AppConfig {
+        AppConfig {
+            provider_order: ids(order),
+            enabled_providers: ids(enabled),
+            ..AppConfig::default()
+        }
+    }
+
+    /// Los servicios de la lista; los activos llevan `*`.
+    fn shown(config: &AppConfig, all: &[&str]) -> Vec<String> {
+        ordered_services(config, all)
+            .into_iter()
+            .map(|entry| format!("{}{}", entry.id, if entry.enabled { "*" } else { "" }))
+            .collect()
     }
 
     #[test]
-    fn unknown_and_repeated_enabled_ids_are_not_listed() {
-        let list = ordered_services(&ids(&["fantasma", "deepl", "deepl"]), &["deepl"]);
-        assert_eq!(list.len(), 1);
-        assert!(list[0].enabled);
+    fn without_a_saved_order_the_enabled_services_come_first() {
+        let config = services(&[], &["c", "a"]);
+        assert_eq!(shown(&config, &["a", "b", "c"]), ["c*", "a*", "b"]);
     }
 
     #[test]
-    fn enabling_appends_and_disabling_keeps_unknown_ids() {
-        let mut enabled = ids(&["a", "fantasma"]);
-        set_enabled(&mut enabled, "b", true);
-        set_enabled(&mut enabled, "b", true);
-        assert_eq!(enabled, ids(&["a", "fantasma", "b"]));
-        set_enabled(&mut enabled, "a", false);
-        assert_eq!(enabled, ids(&["fantasma", "b"]));
+    fn toggling_a_service_does_not_move_it() {
+        let all = ["a", "b", "c", "d"];
+        let mut config = services(&[], &["a"]);
+        set_enabled(&mut config, "d", true, &all);
+        assert_eq!(shown(&config, &all), ["a*", "b", "c", "d*"]);
+        set_enabled(&mut config, "b", true, &all);
+        assert_eq!(shown(&config, &all), ["a*", "b*", "c", "d*"]);
+        // La ventana principal muestra los activos en el mismo orden que la lista.
+        assert_eq!(config.enabled_providers, ids(&["a", "b", "d"]));
+        set_enabled(&mut config, "a", false, &all);
+        assert_eq!(shown(&config, &all), ["a", "b*", "c", "d*"]);
+        assert_eq!(config.enabled_providers, ids(&["b", "d"]));
     }
 
     #[test]
-    fn moving_skips_unknown_ids_and_stops_at_the_edges() {
-        let known = |id: &str| id != "fantasma";
-        let mut enabled = ids(&["a", "fantasma", "b", "c"]);
-        assert!(move_enabled(&mut enabled, "b", -1, known));
-        assert_eq!(enabled, ids(&["b", "fantasma", "a", "c"]));
-        assert!(!move_enabled(&mut enabled, "b", -1, known));
-        assert!(move_enabled(&mut enabled, "a", 1, known));
-        assert_eq!(enabled, ids(&["b", "fantasma", "c", "a"]));
-        assert!(!move_enabled(&mut enabled, "a", 1, known));
-        assert!(!move_enabled(&mut enabled, "no-esta", 1, known));
+    fn any_service_moves_one_place_and_stops_at_the_edges() {
+        let all = ["a", "b", "c"];
+        let mut config = services(&[], &["a", "c"]);
+        assert_eq!(shown(&config, &all), ["a*", "c*", "b"]);
+        assert!(move_service(&mut config, "b", -1, &all));
+        assert_eq!(shown(&config, &all), ["a*", "b", "c*"]);
+        assert!(move_service(&mut config, "c", -1, &all));
+        assert!(move_service(&mut config, "c", -1, &all));
+        assert_eq!(shown(&config, &all), ["c*", "a*", "b"]);
+        assert_eq!(config.enabled_providers, ids(&["c", "a"]));
+        assert!(!move_service(&mut config, "c", -1, &all));
+        assert!(!move_service(&mut config, "b", 1, &all));
+        assert!(!move_service(&mut config, "no-esta", 1, &all));
     }
 
+    #[test]
+    fn unknown_ids_are_not_listed_but_stay_enabled() {
+        let all = ["a", "b"];
+        let mut config = services(&["fantasma", "b", "b"], &["fantasma", "a", "a"]);
+        assert_eq!(shown(&config, &all), ["b", "a*"]);
+        set_enabled(&mut config, "b", true, &all);
+        assert_eq!(config.enabled_providers, ids(&["b", "a", "fantasma"]));
+    }
+
+    #[test]
+    fn the_order_of_the_enabled_services_wins_over_the_saved_one() {
+        let config = services(&["a", "b", "c"], &["c", "a"]);
+        assert_eq!(shown(&config, &["a", "b", "c"]), ["c*", "b", "a*"]);
+    }
+
+    #[test]
+    fn a_service_missing_from_the_saved_order_goes_last() {
+        let config = services(&["b", "a"], &["a"]);
+        assert_eq!(shown(&config, &["nuevo", "a", "b"]), ["b", "a*", "nuevo"]);
+    }
     // --- formulario ---
 
     fn field(key: &'static str, kind: FieldKind, required: bool) -> SettingsField {
