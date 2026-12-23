@@ -34,6 +34,8 @@ fn auto_label() -> String {
 const PREVIEW_CHARS: usize = 200;
 /// Cuánto dura el ícono de «copiado».
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
+/// Cada cuánto se busca un clic fuera de la ventana abierta sin foco.
+const OUTSIDE_CLICK_POLL: Duration = Duration::from_millis(30);
 
 thread_local! {
     // Los avisos que llegan de otros hilos (traducción, voz, copiado) y las funciones libres
@@ -108,6 +110,8 @@ pub struct MainWindowView {
     state: RefCell<State>,
     copied_timer: Timer,
     speak_timer: Timer,
+    /// Corre solo mientras la ventana está visible sin foco.
+    outside_click_timer: Timer,
     /// Tamaño en píxeles que `place_centered` le pidió a la ventana (ver `scale::FixedSize`).
     size_guard: scale::FixedSize,
 }
@@ -133,6 +137,7 @@ impl MainWindowView {
             state: RefCell::new(State::default()),
             copied_timer: Timer::default(),
             speak_timer: Timer::default(),
+            outside_click_timer: Timer::default(),
             size_guard: scale::FixedSize::default(),
         });
         VIEW.with(|cell| *cell.borrow_mut() = Rc::downgrade(&view));
@@ -175,8 +180,8 @@ impl MainWindowView {
         // que aquí solo cambia su escala.
         views::watch_scale(&view.ui, Fit::SelfSized);
 
-        // Con foco, la ventana se comporta como un menú: se oculta al hacer clic en otra app,
-        // salvo que esté fijada.
+        // La ventana se comporta como un menú: se oculta al hacer clic en otra app, salvo que esté
+        // fijada. Con foco avisa Windows (`Focused(false)`); sin foco, `watch_outside_clicks`.
         let weak = Rc::downgrade(&view);
         view.ui
             .window()
@@ -257,6 +262,7 @@ impl MainWindowView {
             if take_focus {
                 self.ui.invoke_focus_input();
             }
+            self.watch_outside_clicks(hwnd);
             self.ui.window().request_redraw();
             return;
         }
@@ -285,8 +291,31 @@ impl MainWindowView {
                 if take_focus {
                     view.ui.invoke_focus_input();
                 }
+                view.watch_outside_clicks(hwnd);
             });
         });
+    }
+
+    /// Oculta la ventana abierta sin foco (selección u OCR) cuando se hace clic fuera de ella,
+    /// salvo que esté fijada. Con foco no hace falta: lo resuelve `Focused(false)`.
+    fn watch_outside_clicks(self: &Rc<Self>, hwnd: isize) {
+        self.outside_click_timer.stop();
+        if self.takes_focus.get() {
+            return;
+        }
+        let mut clicks = popup::OutsideClicks::watch(hwnd);
+        let weak = Rc::downgrade(self);
+        self.outside_click_timer
+            .start(TimerMode::Repeated, OUTSIDE_CLICK_POLL, move || {
+                with_view(&weak, |view| {
+                    if view.takes_focus.get() || !view.is_visible() {
+                        view.outside_click_timer.stop();
+                    } else if clicks.poll() && !view.ui.get_pinned() {
+                        view.hide();
+                        view.outside_click_timer.stop();
+                    }
+                });
+            });
     }
 
     /// Pasa la ventana abierta sin foco a ventana con foco. Se difiere a la siguiente vuelta del
@@ -297,6 +326,7 @@ impl MainWindowView {
     fn take_focus_on_click(self: &Rc<Self>) {
         let Some(hwnd) = self.hwnd.get() else { return };
         self.takes_focus.set(true);
+        self.outside_click_timer.stop();
         Timer::single_shot(Duration::ZERO, move || {
             popup::set_no_activate(hwnd, false);
             popup::show(hwnd, true);

@@ -10,11 +10,14 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowTextW,
-    HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    GA_ROOT, GWL_EXSTYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowTextW, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +187,71 @@ pub fn is_visible(raw: isize) -> bool {
     unsafe { IsWindowVisible(hwnd(raw)) }.as_bool()
 }
 
+/// Detecta clics fuera de una ventana que está visible sin foco: Windows no le avisa de ellos, y
+/// si el clic cae en la app que ya estaba activa ni siquiera cambia la ventana activa.
+///
+/// Se consulta cada pocos milisegundos en vez de instalar un gancho global del mouse, que correría
+/// con cada movimiento y suele despertar sospechas en los antivirus.
+pub struct OutsideClicks {
+    window: isize,
+    was_down: [bool; MOUSE_BUTTONS.len()],
+}
+
+const MOUSE_BUTTONS: [i32; 3] = [
+    VK_LBUTTON.0 as i32,
+    VK_RBUTTON.0 as i32,
+    VK_MBUTTON.0 as i32,
+];
+
+impl OutsideClicks {
+    /// Empieza a vigilar. Los clics anteriores no cuentan, ni un botón que siga presionado.
+    pub fn watch(raw: isize) -> Self {
+        Self {
+            window: raw,
+            was_down: MOUSE_BUTTONS.map(|button| is_down(button_state(button))),
+        }
+    }
+
+    /// Si desde la consulta anterior se presionó un botón del mouse fuera de la ventana.
+    pub fn poll(&mut self) -> bool {
+        let mut pressed = false;
+        // Se consultan todos los botones, aunque el primero ya responda: cada lectura consume su
+        // marca de «presionado».
+        for (button, was_down) in MOUSE_BUTTONS.iter().zip(&mut self.was_down) {
+            let state = button_state(*button);
+            pressed |= is_new_press(state, *was_down);
+            *was_down = is_down(state);
+        }
+        pressed && !cursor_is_over(self.window)
+    }
+}
+
+fn button_state(button: i32) -> i16 {
+    // SAFETY: GetAsyncKeyState no recibe punteros; solo consulta el estado del botón.
+    unsafe { GetAsyncKeyState(button) }
+}
+
+/// El bit alto indica que el botón está presionado ahora.
+fn is_down(state: i16) -> bool {
+    state < 0
+}
+
+/// El bit bajo indica que se presionó desde la lectura anterior: cubre los toques del panel
+/// táctil, que pueden empezar y terminar entre dos consultas.
+fn is_new_press(state: i16, was_down: bool) -> bool {
+    !was_down && (is_down(state) || state & 1 != 0)
+}
+
+fn cursor_is_over(raw: isize) -> bool {
+    let mut point = POINT::default();
+    // SAFETY: `point` es una variable local válida durante la llamada; las otras dos no reciben
+    // punteros y aceptan un HWND nulo.
+    unsafe {
+        GetCursorPos(&mut point).is_ok()
+            && GetAncestor(WindowFromPoint(point), GA_ROOT) == hwnd(raw)
+    }
+}
+
 /// HWND y título de la ventana activa. Sirve para comprobar quién tiene el foco.
 pub fn foreground_window() -> (isize, String) {
     // SAFETY: GetForegroundWindow no recibe argumentos; puede devolver un HWND nulo.
@@ -204,6 +272,17 @@ mod tests {
         right: 1920,
         bottom: 1040,
     };
+
+    #[test]
+    fn a_press_counts_once_even_if_it_ended_between_two_polls() {
+        const DOWN: i16 = i16::MIN;
+        assert!(is_new_press(DOWN, false));
+        assert!(is_new_press(DOWN | 1, false));
+        assert!(is_new_press(1, false), "toque breve, ya soltado");
+        assert!(!is_new_press(DOWN, true), "sigue presionado");
+        assert!(!is_new_press(0, true), "se soltó");
+        assert!(!is_new_press(0, false));
+    }
 
     #[test]
     fn centers_in_the_work_area() {
