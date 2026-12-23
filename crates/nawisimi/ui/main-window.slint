@@ -1,0 +1,943 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { ButtonSurface, Glyph, IconButton, Icons, PrimaryButton, Theme } from "theme.slint";
+
+// Aviso en lugar de resultados cuando no hay texto que traducir o algo salió mal. Los textos
+// viven aquí (y no en Rust) para que la i18n de H7 los alcance con @tr.
+export enum Notice {
+    none,
+    // El atajo de traducir selección no encontró texto seleccionado.
+    no-selection,
+    // Igual, pero la ventana activa es una terminal: allí no se puede leer la selección (ni enviar
+    // Ctrl+C), así que hay que copiar el texto primero.
+    no-selection-terminal,
+    // El texto salió del portapapeles porque estaba recién copiado (ver `clipboard-age`).
+    clipboard-text,
+    // El OCR no reconoció texto en la región.
+    no-text-recognized,
+    // Windows no tiene idiomas con OCR instalados.
+    ocr-unavailable,
+    // La región supera el tamaño que admite el OCR.
+    image-too-large,
+    // No hay ningún servicio de traducción activo.
+    no-provider,
+    // Atajo de solo OCR: el texto quedó en la entrada y en el portapapeles.
+    ocr-copied,
+    // Atajo de solo OCR: el texto quedó en la entrada, pero no se pudo copiar al portapapeles.
+    ocr-copy-failed,
+    // Igual que `ocr-copied`, pero se eligió PaddleOCR, falló o no devolvió texto, y se usó el OCR de Windows.
+    ocr-copied-fallback,
+}
+
+// idle: aún no se traduce nada · done: traducción lista · streaming: llegando · failed: el servicio
+// falló (se puede reintentar) · broken: el servicio ni se pudo crear, por ejemplo por falta de la
+// API key (solo se configura).
+export enum CardState { idle, done, streaming, failed, broken }
+
+// Medidas de las tarjetas. Son fijas para que la ventana tenga el mismo alto al traducir: lo que
+// no cabe se desplaza dentro de la tarjeta.
+global CardMetrics {
+    // Tarjeta abierta: cabecera (30) + cuerpo fijo, con los márgenes de la tarjeta.
+    out property <length> expanded: 190px;
+    out property <length> collapsed: 46px;
+    out property <length> gap: 10px;
+    // 190 - 8 (arriba) - 30 (cabecera) - 6 (separación) - 12 (abajo).
+    out property <length> body: 134px;
+}
+
+export struct CardData {
+    id: string,
+    name: string,
+    badge: string,
+    badge-color: color,
+    state: CardState,
+    // Duración de la traducción terminada, por ejemplo "0,6 s".
+    time: string,
+    // Texto traducido o, si falló, el mensaje de error.
+    body: string,
+    // `body` en una sola línea, para la fila colapsada del acordeón.
+    preview: string,
+    speaking: bool,
+    copied: bool,
+}
+
+component LangPill inherits ButtonSurface {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> open;
+    height: 34px;
+    border-radius: 8px;
+    background: self.has-hover ? Theme.card-hover : Theme.card;
+    rest-border-width: 1px;
+    rest-border-color: root.open ? Theme.accent.transparentize(40%) : Theme.border;
+    accessible-label: root.hint + ": " + root.label;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 6px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.hint;
+                font-size: 10px;
+                color: Theme.muted;
+                overflow: elide;
+            }
+            Text {
+                text: root.label;
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+        }
+        Glyph {
+            text: Icons.chevron-down;
+            font-size: 10px;
+            color: Theme.muted;
+        }
+    }
+}
+
+// Botón con borde y texto de color, para las acciones dentro de una tarjeta con error.
+component OutlineButton inherits ButtonSurface {
+    in property <string> text;
+    in property <string> glyph;
+    in property <color> tone;
+    width: content.preferred-width + 24px;
+    height: 28px;
+    border-radius: 6px;
+    rest-border-width: 1px;
+    rest-border-color: root.tone.transparentize(50%);
+    background: self.has-hover ? root.tone.transparentize(88%) : transparent;
+    accessible-label: root.text;
+    content := HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        Glyph { text: root.glyph; font-size: 12px; color: root.tone; }
+        Text {
+            text: root.text;
+            font-size: 12px;
+            color: root.tone;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Tarjeta de un servicio, de alto fijo (`CardMetrics`): abierta o colapsada a una fila. El texto
+// largo se desplaza dentro del cuerpo de la tarjeta.
+component ResultCard inherits Rectangle {
+    in property <CardData> data;
+    // Modo acordeón: solo una tarjeta abierta; las demás son una fila que la abre al pulsarla.
+    in property <bool> collapsible;
+    in property <bool> expanded: true;
+    in property <bool> menu-open;
+    callback expand-requested();
+    callback speak-clicked();
+    callback copy-clicked();
+    // Recibe dónde está el botón ⋯ (en la ventana) para abrir el menú junto a él.
+    callback menu-requested(Point);
+    callback retry-clicked();
+    callback configure-clicked();
+    private property <bool> has-error: root.data.state == CardState.failed || root.data.state == CardState.broken;
+    private property <bool> collapsed: root.collapsible && !root.expanded;
+    height: root.collapsed ? CardMetrics.collapsed : CardMetrics.expanded;
+    border-radius: 10px;
+    background: root.collapsed && row-button.has-hover ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: root.has-error ? Theme.error.transparentize(60%) : Theme.border;
+    accessible-role: groupbox;
+    accessible-label: root.data.name;
+    // La cabecera sigue en el orden de Tab al expandirse para no perder el foco.
+    row-button := ButtonSurface {
+        x: 0px;
+        y: 0px;
+        height: CardMetrics.collapsed;
+        border-radius: root.border-radius;
+        visible: root.collapsible;
+        enabled: root.collapsible;
+        accessible-label: root.collapsed && root.data.preview != ""
+            ? root.data.name + ": " + root.data.preview : root.data.name;
+        accessible-expandable: true;
+        accessible-expanded: !root.collapsed;
+        accessible-action-expand => { root.expand-requested(); }
+        clicked => { root.expand-requested(); }
+    }
+    VerticalLayout {
+        // Arriba: cada parte tiene su alto, lo que sobra queda abajo.
+        alignment: start;
+        padding: 12px;
+        padding-top: 8px;
+        padding-bottom: root.collapsed ? 8px : 12px;
+        spacing: 6px;
+        HorizontalLayout {
+            height: 30px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                // Mantiene la altura de la fila aunque no haya botones de ícono.
+                min-height: 30px;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 6px;
+                    background: root.data.badge-color;
+                    Text {
+                        text: root.data.badge;
+                        color: white;
+                        font-size: 11px;
+                        font-weight: 700;
+                    }
+                }
+            }
+            Text {
+                text: root.data.name;
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.data.state == CardState.streaming ? @tr("Traduciendo…")
+                    : root.data.state == CardState.failed ? @tr("Falló")
+                    : root.data.state == CardState.broken ? @tr("No disponible")
+                    : root.data.state == CardState.idle ? ""
+                    : root.data.time;
+                font-size: 11px;
+                color: root.has-error ? Theme.error : Theme.muted;
+                vertical-alignment: center;
+            }
+            // Colapsada: vista previa en una línea, recortada con «…». Ancho preferido 0 para que
+            // el nombre no ceda espacio y el sobrante se lo lleve este texto.
+            if root.collapsed: Text {
+                text: root.data.preview;
+                font-size: 13px;
+                color: root.has-error ? Theme.error : Theme.muted;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+            }
+            if root.collapsed: Glyph {
+                text: Icons.chevron-down;
+                font-size: 10px;
+                color: Theme.muted;
+                width: 20px;
+            }
+            if !root.collapsed: Rectangle { horizontal-stretch: 1; }
+            // Los botones de la cabecera solo están en la tarjeta abierta: la fila colapsada deja
+            // el ancho a la vista previa y todo su clic abre la tarjeta.
+            if !root.collapsed && !root.has-error && root.data.state != CardState.idle: IconButton {
+                glyph: root.data.speaking ? Icons.stop : Icons.speaker;
+                tooltip: root.data.speaking ? @tr("Detener lectura") : @tr("Leer en voz alta");
+                active: root.data.speaking;
+                clicked => { root.speak-clicked(); }
+            }
+            if !root.collapsed && !root.has-error && root.data.state != CardState.idle: IconButton {
+                glyph: root.data.copied ? Icons.check : Icons.copy;
+                tooltip: @tr("Copiar traducción");
+                active: root.data.copied;
+                clicked => { root.copy-clicked(); }
+            }
+            if !root.collapsed && root.data.state != CardState.broken: IconButton {
+                private property <bool> menu-open: root.menu-open;
+                changed menu-open => {
+                    if (!self.menu-open) { self.focus-control(); }
+                }
+                glyph: Icons.more;
+                tooltip: @tr("Más opciones");
+                accessible-expandable: true;
+                accessible-expanded: self.menu-open;
+                clicked => { root.menu-requested(self.absolute-position); }
+            }
+        }
+        if !root.collapsed && !root.has-error: ScrollView {
+            height: CardMetrics.body;
+            VerticalLayout {
+                alignment: start;
+                Text {
+                    // La barra marca que el texto sigue llegando.
+                    text: root.data.state == CardState.idle ? @tr("La traducción aparecerá aquí.")
+                        : root.data.state == CardState.streaming ? root.data.body + "│"
+                        : root.data.body;
+                    wrap: word-wrap;
+                    font-size: 14px;
+                    color: root.data.state == CardState.idle ? Theme.muted : Theme.text;
+                }
+            }
+        }
+        // Caja del error: el texto se desplaza si es largo y el botón queda siempre a la vista.
+        if !root.collapsed && root.has-error: Rectangle {
+            // 10 (arriba) + texto + 8 + botón (28) + 10 (abajo), sin pasar del cuerpo.
+            height: min(CardMetrics.body, 56px + error-scroll.height);
+            border-radius: 8px;
+            background: Theme.error-soft;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                alignment: start;
+                error-scroll := ScrollView {
+                    height: min(error-text.preferred-height, CardMetrics.body - 56px);
+                    VerticalLayout {
+                        alignment: start;
+                        error-text := Text {
+                            text: root.data.body;
+                            wrap: word-wrap;
+                            font-size: 13px;
+                            color: Theme.error;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    OutlineButton {
+                        text: root.data.state == CardState.broken ? @tr("Configurar") : @tr("Reintentar");
+                        glyph: root.data.state == CardState.broken ? Icons.settings : Icons.retry;
+                        tone: Theme.error;
+                        clicked => {
+                            if (root.data.state == CardState.broken) {
+                                root.configure-clicked();
+                            } else {
+                                root.retry-clicked();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Aviso de una línea o dos, con una acción opcional. Siempre existe en el diseño (no se crea con
+// `if`): Slint crea los `if` al dibujar, y el alto de la ventana, que Rust lee antes, no los vería.
+// Sin `shown` mide 0; con `shown` suma 10 px de separación arriba y su caja.
+component Banner inherits Rectangle {
+    in property <bool> shown;
+    in property <string> text;
+    in property <bool> error;
+    in property <string> action;
+    callback action-clicked();
+    height: root.shown ? 10px + content.preferred-height : 0px;
+    clip: true;
+    Rectangle {
+        y: 10px;
+        height: content.preferred-height;
+        border-radius: 8px;
+        background: root.error ? Theme.error-soft : Theme.accent-soft;
+        content := HorizontalLayout {
+            padding: 10px;
+            spacing: 10px;
+            Text {
+                text: root.text;
+                wrap: word-wrap;
+                font-size: 12px;
+                color: root.error ? Theme.error : Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                // Sin acción, la columna mide 0 y el texto usa todo el ancho.
+                Rectangle {
+                    width: root.action != "" ? action-button.width : 0px;
+                    height: 28px;
+                    action-button := OutlineButton {
+                        visible: root.shown && root.action != "";
+                        enabled: self.visible;
+                        text: root.action;
+                        glyph: "";
+                        tone: root.error ? Theme.error : Theme.accent;
+                        clicked => { root.action-clicked(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Menús que se dibujan dentro de la ventana (no PopupWindow): así no abren otra ventana nativa
+// que le robe el foco a esta y la haga ocultarse.
+component MenuPanel inherits Rectangle {
+    border-radius: 8px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000040;
+    drop-shadow-offset-y: 4px;
+}
+
+component MenuRow inherits ButtonSurface {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> selected;
+    tab-stop: false;
+    height: 32px;
+    border-radius: 6px;
+    background: self.has-hover ? Theme.subtle : root.selected ? Theme.accent-soft : transparent;
+    accessible-role: list-item;
+    accessible-label: root.text;
+    accessible-item-selectable: root.glyph == "";
+    accessible-item-selected: root.selected;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        if root.glyph != "": Glyph { text: root.glyph; font-size: 13px; color: Theme.muted; }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: root.selected ? Theme.accent : Theme.text;
+            font-weight: root.selected ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// Ventana principal sin marco, que se abre junto al cursor.
+export component MainWindow inherits Window {
+    title: "nawisimi";
+    // Ícono de la ventana (la de las demás ventanas es igual). El ícono grande sale del .exe.
+    icon: @image-url("icons/tray.png");
+    no-frame: true;
+    always-on-top: true;
+    // Tamaño fijo (la ventana no se redimensiona): min = max = preferido. El alto sale de las
+    // tarjetas y los avisos visibles, así que no cambia al traducir. Rust lee `window-width` y
+    // `window-height` para centrar la ventana, y pone `max-window-height` según el monitor.
+    out property <length> window-width: 460px;
+    out property <length> window-height: min(main-layout.preferred-height, root.max-window-height);
+    // Un aviso que aparece o desaparece con la ventana abierta cambia el alto: Rust la recentra.
+    callback window-height-changed();
+    changed window-height => { root.window-height-changed(); }
+    min-width: root.window-width;
+    max-width: root.window-width;
+    preferred-width: root.window-width;
+    min-height: root.window-height;
+    max-height: root.window-height;
+    preferred-height: root.window-height;
+    background: Theme.window;
+    default-font-family: "Segoe UI Variable Text";
+
+    // Entrada y resultados.
+    in-out property <string> source-text;
+    in property <[CardData]> cards;
+    in property <Notice> notice;
+    // Segundos desde que se copió el texto de `Notice.clipboard-text`.
+    in property <int> clipboard-age;
+    // Atajos que no se pudieron registrar; vacío si todos están bien.
+    in property <string> shortcut-warning;
+    // Mensaje breve bajo la entrada, por ejemplo si falta una voz.
+    in property <string> status-text;
+    in property <bool> input-speaking;
+    in property <bool> input-copied;
+    // Fijada: no se oculta al perder el foco.
+    in-out property <bool> pinned;
+    // Alto máximo de la ventana: el del área de trabajo del monitor (lo pone Rust al mostrarla).
+    // Si las tarjetas no caben, el área de resultados se desplaza.
+    in property <length> max-window-height: 4000px;
+    // Con dos o más tarjetas es un acordeón; esta es la que está abierta (Rust la pone en 0 al
+    // empezar cada traducción).
+    in-out property <int> expanded-card: 0;
+
+    // Idiomas. Las listas ya vienen ordenadas; la de origen empieza con "Detectar idioma".
+    in property <string> source-label;
+    in property <bool> source-detected;
+    in property <string> target-label;
+    // El texto ya está en el idioma de destino: se traduce al alternativo y la cápsula lo muestra.
+    in property <bool> target-is-alternate;
+    in property <[string]> source-langs;
+    in property <[string]> target-langs;
+    in property <int> source-index;
+    in property <int> target-index;
+
+    callback close-clicked();
+    callback history-clicked();
+    callback settings-clicked();
+    callback translate-clicked();
+    callback source-edited();
+    callback clear-clicked();
+    callback copy-input-clicked();
+    callback speak-input-clicked();
+    callback swap-clicked();
+    callback source-picked(int);
+    callback target-picked(int);
+    callback card-speak-clicked(int);
+    callback card-copy-clicked(int);
+    callback card-retry-clicked(int);
+    callback card-configure-clicked(int);
+    callback shortcut-warning-clicked();
+
+    // Pone el foco en la entrada de texto.
+    public function focus-input() {
+        input.focus();
+    }
+
+    // Menú abierto: 0 ninguno · 1 idioma de origen · 2 idioma de destino · 3 opciones de una tarjeta.
+    // Rust la pone en 0 al rehacer las tarjetas: un menú ⋯ abierto quedaría sobre otra tarjeta.
+    in-out property <int> menu: 0;
+    private property <int> menu-card: -1;
+    // «Reintentar» solo se ofrece con un resultado o un fallo: mientras la tarjeta traduce, la
+    // petición en curso seguiría viva, y sin traducción no hay nada que repetir.
+    private property <bool> menu-can-retry: root.menu-card >= 0 && root.menu-card < root.cards.length
+        && (root.cards[root.menu-card].state == CardState.done || root.cards[root.menu-card].state == CardState.failed);
+    private property <length> menu-x;
+    private property <length> menu-y;
+    private property <length> menu-width: 200px;
+    private property <int> menu-row: -1;
+    private property <[string]> menu-items: root.menu == 1 ? root.source-langs
+        : root.menu == 2 ? root.target-langs
+        : root.menu == 3 && root.menu-can-retry ? [@tr("Reintentar"), @tr("Configurar")]
+        : root.menu == 3 ? [@tr("Configurar")] : [];
+    // Acordeón desde dos tarjetas; con una sola, va abierta.
+    private property <bool> accordion: root.cards.length >= 2;
+    // Si las tarjetas cambian de número, una que ya no existe equivale a la primera.
+    private property <int> open-card: root.expanded-card < root.cards.length ? root.expanded-card : 0;
+    // Alto del área de resultados: la tarjeta abierta y las demás como fila. Sin tarjetas, una fila
+    // para el texto de «no hay servicios».
+    private property <length> results-height: root.cards.length == 0 ? CardMetrics.collapsed
+        : CardMetrics.expanded + (root.cards.length - 1) * (CardMetrics.collapsed + CardMetrics.gap);
+
+    function move-menu-focus(row: int) {
+        if (root.menu-items.length > 0) {
+            root.menu-row = row;
+            menu-list.ensure-row-visible(row, ScrollBehavior.instant);
+        }
+    }
+
+    function open-menu(kind: int, row: int) {
+        root.menu = kind;
+        root.move-menu-focus(clamp(row, 0, root.menu-items.length - 1));
+        menu-focus.focus();
+    }
+
+    function close-menu() {
+        let trigger = root.menu;
+        root.menu = 0;
+        if (trigger == 1) {
+            source-pill.focus-control();
+        } else if (trigger == 2) {
+            target-pill.focus-control();
+        }
+        // Para ⋯, la tarjeta devuelve el foco a su botón si sigue existiendo.
+    }
+
+    changed menu => {
+        // Rust también cierra el menú al rehacer tarjetas. Usa la entrada si no queda disparador.
+        if (root.menu == 0 && menu-focus.has-focus) {
+            input.focus();
+        }
+    }
+
+    function activate-menu-row(row: int) {
+        let kind = root.menu;
+        let card = root.menu-card;
+        let retry = root.menu-can-retry && row == 0;
+        root.close-menu();
+        if (kind == 1) {
+            root.source-picked(row);
+        } else if (kind == 2) {
+            root.target-picked(row);
+        } else if (kind == 3 && retry) {
+            root.card-retry-clicked(card);
+        } else if (kind == 3) {
+            root.card-configure-clicked(card);
+        }
+    }
+
+    // Al mostrarse con foco, se escribe directo en la entrada.
+    forward-focus: input;
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // El menú toma las teclas antes; en la entrada Enter traduce y Shift+Enter inserta un salto.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (!event.repeat) {
+                    if (root.menu != 0) {
+                        root.close-menu();
+                    } else {
+                        root.close-clicked();
+                    }
+                }
+                return accept;
+            }
+            if (root.menu != 0) {
+                let count = root.menu-items.length;
+                if (event.text == Key.Return || event.text == Key.Space) {
+                    if (!event.repeat && count > 0) {
+                        root.activate-menu-row(clamp(root.menu-row, 0, count - 1));
+                    }
+                    return accept;
+                }
+                if (count > 0) {
+                    if (event.text == Key.DownArrow || (event.text == Key.Tab && !event.modifiers.shift)) {
+                        root.move-menu-focus(mod(root.menu-row + 1, count));
+                    } else if (event.text == Key.UpArrow || event.text == Key.Backtab || event.text == Key.Tab) {
+                        root.move-menu-focus(mod(root.menu-row + count - 1, count));
+                    } else if (event.text == Key.Home) {
+                        root.move-menu-focus(0);
+                    } else if (event.text == Key.End) {
+                        root.move-menu-focus(count - 1);
+                    }
+                }
+                return accept;
+            }
+            if (event.text == Key.Return && !event.modifiers.shift && input.has-focus) {
+                if (!event.repeat) { root.translate-clicked(); }
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            border-width: 1px;
+            border-color: Theme.border;
+
+            main-layout := VerticalLayout {
+                padding: 12px;
+                padding-top: 8px;
+                spacing: 10px;
+
+                // Barra superior: pocas acciones, siempre visibles. Lo demás se arrastra.
+                HorizontalLayout {
+                    spacing: 2px;
+                    WindowMoveArea {
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                // El ícono de la app, a 44 px para que se vea nítido con escala 200 %.
+                                Image {
+                                    width: 22px;
+                                    height: 22px;
+                                    source: @image-url("icons/logo.png");
+                                    image-rendering: smooth;
+                                    accessible-role: none;
+                                }
+                            }
+                            Text {
+                                text: "nawisimi";
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    IconButton {
+                        glyph: Icons.pin;
+                        tooltip: root.pinned ? @tr("Quitar la fijación") : @tr("Fijar la ventana");
+                        active: root.pinned;
+                        clicked => { root.pinned = !root.pinned; }
+                    }
+                    IconButton {
+                        glyph: Icons.history;
+                        tooltip: @tr("Historial");
+                        clicked => { root.history-clicked(); }
+                    }
+                    IconButton {
+                        glyph: Icons.settings;
+                        tooltip: @tr("Configuración");
+                        clicked => { root.settings-clicked(); }
+                    }
+                    IconButton {
+                        glyph: Icons.close;
+                        tooltip: @tr("Cerrar");
+                        clicked => { root.close-clicked(); }
+                    }
+                }
+
+                // Idiomas: el origen muestra lo detectado; el intercambio va entre ambos.
+                HorizontalLayout {
+                    spacing: 6px;
+                    source-pill := LangPill {
+                        horizontal-stretch: 1;
+                        hint: root.source-detected ? @tr("Detectado") : @tr("Idioma de origen");
+                        label: root.source-label;
+                        open: root.menu == 1;
+                        clicked => {
+                            root.menu-x = self.absolute-position.x;
+                            root.menu-y = self.absolute-position.y + self.height + 4px;
+                            root.menu-width = max(self.width, 200px);
+                            root.open-menu(1, root.source-index);
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            glyph: Icons.swap;
+                            tooltip: @tr("Intercambiar idiomas");
+                            clicked => { root.swap-clicked(); }
+                        }
+                    }
+                    target-pill := LangPill {
+                        horizontal-stretch: 1;
+                        hint: root.target-is-alternate ? @tr("Idioma alternativo") : @tr("Traducir a");
+                        label: root.target-label;
+                        open: root.menu == 2;
+                        clicked => {
+                            root.menu-x = self.absolute-position.x;
+                            root.menu-y = self.absolute-position.y + self.height + 4px;
+                            root.menu-width = max(self.width, 200px);
+                            root.open-menu(2, root.target-index);
+                        }
+                    }
+                }
+
+                // Entrada y avisos. Los avisos van debajo, dentro del mismo bloque, para que el hueco
+                // entre bloques no cambie cuando no hay ninguno.
+                VerticalLayout {
+                    // Entrada: altura fija (12 + 100 + 8 + 34 + 8). El texto largo se desplaza dentro de
+                    // su área y nunca estira la caja ni el pie.
+                    Rectangle {
+                        height: 162px;
+                        border-radius: 10px;
+                        background: Theme.card;
+                        border-width: input.has-focus ? 2px : 1px;
+                        border-color: input.has-focus ? Theme.accent : Theme.border;
+                        VerticalLayout {
+                            padding: 12px;
+                            padding-bottom: 8px;
+                            spacing: 8px;
+                            Rectangle {
+                                height: 100px;
+                                // Clic en cualquier parte del área: pone el foco en la entrada.
+                                TouchArea {
+                                    mouse-cursor: text;
+                                    clicked => { input.focus(); }
+                                }
+                                flick := Flickable {
+                                    interactive: false;
+                                    content-height: input.height;
+                                    input := TextInput {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: flick.width;
+                                        height: max(self.preferred-height, flick.height);
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        text <=> root.source-text;
+                                        font-size: 14px;
+                                        color: Theme.text;
+                                        selection-background-color: Theme.accent.transparentize(55%);
+                                        selection-foreground-color: Theme.text;
+                                        accessible-role: text-input;
+                                        accessible-label: @tr("Texto a traducir");
+                                        edited => { root.source-edited(); }
+                                        // Mantiene el cursor a la vista al escribir o moverse.
+                                        cursor-position-changed(position) => {
+                                            if (position.y + flick.content-y < 0) {
+                                                flick.content-y = -position.y;
+                                            } else if (position.y + 22px + flick.content-y > flick.height) {
+                                                flick.content-y = flick.height - position.y - 22px;
+                                            }
+                                        }
+                                    }
+                                }
+                                if root.source-text == "": Text {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    text: @tr("Escribe o pega el texto que quieres traducir");
+                                    font-size: 14px;
+                                    color: Theme.muted;
+                                    wrap: word-wrap;
+                                    // Deja pasar los clics a la entrada.
+                                    accessible-role: none;
+                                }
+                            }
+                            // Pie de altura fija: no depende de lo que haya arriba ni de los avisos.
+                            Rectangle {
+                                height: 34px;
+                                HorizontalLayout {
+                                    spacing: 2px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                text: @tr("Enter traduce");
+                                                font-size: 12px;
+                                                color: Theme.muted;
+                                            }
+                                            Text {
+                                                text: @tr("{n} carácter" | "{n} caracteres" % root.source-text.character-count);
+                                                font-size: 12px;
+                                                color: Theme.muted;
+                                                horizontal-stretch: 1;
+                                                horizontal-alignment: right;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        Text {
+                                            text: @tr("Shift+Enter: salto de línea");
+                                            font-size: 12px;
+                                            color: Theme.muted;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: 2px;
+                                            IconButton {
+                                                size: 28px;
+                                                glyph: root.input-speaking ? Icons.stop : Icons.speaker;
+                                                tooltip: root.input-speaking ? @tr("Detener lectura") : @tr("Leer el texto en voz alta");
+                                                active: root.input-speaking;
+                                                enabled: root.source-text != "";
+                                                clicked => { root.speak-input-clicked(); }
+                                            }
+                                            IconButton {
+                                                size: 28px;
+                                                glyph: root.input-copied ? Icons.check : Icons.copy;
+                                                tooltip: @tr("Copiar el texto");
+                                                active: root.input-copied;
+                                                enabled: root.source-text != "";
+                                                clicked => { root.copy-input-clicked(); }
+                                            }
+                                            IconButton {
+                                                size: 28px;
+                                                glyph: Icons.delete;
+                                                tooltip: @tr("Vaciar");
+                                                enabled: root.source-text != "";
+                                                clicked => { root.clear-clicked(); input.focus(); }
+                                            }
+                                            Rectangle { width: 6px; }
+                                            PrimaryButton {
+                                                text: @tr("Traducir");
+                                                glyph: Icons.translate;
+                                                min-width: 104px;
+                                                clicked => { root.translate-clicked(); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Mensaje breve (por ejemplo, falta una voz). Fuera de la caja para no estirarla.
+                    Banner {
+                        shown: root.status-text != "";
+                        error: true;
+                        text: root.status-text;
+                    }
+                    Banner {
+                        shown: root.shortcut-warning != "";
+                        error: true;
+                        text: root.shortcut-warning;
+                        action: @tr("Configurar");
+                        action-clicked => { root.shortcut-warning-clicked(); }
+                    }
+                    Banner {
+                        shown: root.notice != Notice.none;
+                        error: root.notice == Notice.ocr-unavailable || root.notice == Notice.image-too-large || root.notice == Notice.no-provider || root.notice == Notice.ocr-copy-failed;
+                        text: root.notice == Notice.no-selection ? @tr("No se encontró texto seleccionado. Escríbelo o pégalo arriba.")
+                            : root.notice == Notice.no-selection-terminal ? @tr("No se encontró texto seleccionado. En la terminal, copia el texto primero y vuelve a pulsar el atajo.")
+                            : root.notice == Notice.clipboard-text ? @tr("Texto tomado del portapapeles (copiado hace {} s).", root.clipboard-age)
+                            : root.notice == Notice.no-text-recognized ? @tr("No se reconoció texto en la región.")
+                            : root.notice == Notice.ocr-unavailable ? @tr("Windows no tiene idiomas de OCR instalados. Agrega uno en Configuración > Hora e idioma > Idioma.")
+                            : root.notice == Notice.image-too-large ? @tr("La región es demasiado grande para el OCR. Elige un área más pequeña.")
+                            : root.notice == Notice.no-provider ? @tr("No hay servicios de traducción activos. Activa alguno en la configuración.")
+                            : root.notice == Notice.ocr-copy-failed ? @tr("Texto reconocido. No se pudo copiar al portapapeles.")
+                            : root.notice == Notice.ocr-copied-fallback ? @tr("Texto reconocido y copiado al portapapeles. PaddleOCR no pudo leer la captura: se usó el OCR de Windows.")
+                            : @tr("Texto reconocido y copiado al portapapeles.");
+                        action: root.notice == Notice.no-provider ? @tr("Configurar") : "";
+                        action-clicked => { root.settings-clicked(); }
+                    }
+                }
+
+                // Resultados: una tarjeta por servicio. Su alto preferido es el de todas las tarjetas, así
+                // que la ventana lo incluye; solo se desplaza (un ScrollView, con barra únicamente si
+                // no cabe) cuando la ventana llega al límite del monitor.
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    preferred-height: root.results-height;
+                    if root.cards.length == 0: Text {
+                        text: @tr("Las traducciones aparecerán aquí");
+                        font-size: 13px;
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    results := ScrollView {
+                        VerticalLayout {
+                            // Arriba y con su altura natural: sin esto una tarjeta se estira hasta
+                            // llenar el área.
+                            alignment: start;
+                            spacing: CardMetrics.gap;
+                            for card[index] in root.cards: ResultCard {
+                                data: card;
+                                collapsible: root.accordion;
+                                expanded: !root.accordion || index == root.open-card;
+                                menu-open: root.menu == 3 && root.menu-card == index;
+                                expand-requested => { root.expanded-card = index; }
+                                speak-clicked => { root.card-speak-clicked(index); }
+                                copy-clicked => { root.card-copy-clicked(index); }
+                                retry-clicked => { root.card-retry-clicked(index); }
+                                configure-clicked => { root.card-configure-clicked(index); }
+                                menu-requested(position) => {
+                                    // El menú queda alineado a la derecha del botón ⋯.
+                                    root.menu-x = position.x + 30px - 170px;
+                                    root.menu-y = position.y + 32px;
+                                    root.menu-card = index;
+                                    root.open-menu(3, 0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // La capa inferior cierra el menú: el clic no alcanza los controles de fondo.
+        TouchArea {
+            enabled: root.menu != 0;
+            clicked => { root.close-menu(); }
+        }
+
+        menu-focus := FocusScope {
+            visible: root.menu != 0;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            accessible-role: list;
+            accessible-item-count: root.menu-items.length;
+            accessible-delegate-focus: root.menu-row;
+
+            MenuPanel {
+                x: root.menu-x;
+                y: root.menu == 3 ? min(root.menu-y, root.height - self.height - 8px) : root.menu-y;
+                width: root.menu == 3 ? 170px : root.menu-width;
+                height: root.menu == 3 ? root.menu-items.length * 32px + 12px : min(300px, root.height - root.menu-y - 8px);
+
+                menu-list := ListView {
+                    x: root.menu == 3 ? 6px : 0px;
+                    y: self.x;
+                    width: parent.width - 2 * self.x;
+                    height: parent.height - 2 * self.y;
+                    accessible-role: none;
+
+                    for name[index] in root.menu-items: MenuRow {
+                        text: name;
+                        glyph: root.menu != 3 ? "" : root.menu-can-retry && index == 0 ? Icons.retry : Icons.settings;
+                        selected: (root.menu == 1 && index == root.source-index)
+                            || (root.menu == 2 && index == root.target-index);
+                        focus-highlight: index == root.menu-row;
+                        accessible-item-index: index;
+                        clicked => { root.activate-menu-row(index); }
+                    }
+                }
+            }
+        }
+    }
+}

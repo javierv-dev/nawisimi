@@ -4,7 +4,7 @@ Fecha: 2026-12-21 · Estado: aceptada
 
 ## Contexto
 
-En Windows al 100 % el texto y las ventanas de tikray se ven chicos. Se quiere un ajuste «Tamaño de la interfaz» (Configuración › General) con 100 %, 115 %, 125 % y 150 %, con 115 % por defecto. Debe agrandar todo a la vez (texto, controles y ventanas) **encima** de la escala que Windows da a cada monitor, sin perder esa escala por monitor.
+En Windows al 100 % el texto y las ventanas de nawisimi se ven chicos. Se quiere un ajuste «Tamaño de la interfaz» (Configuración › General) con 100 %, 115 %, 125 % y 150 %, con 115 % por defecto. Debe agrandar todo a la vez (texto, controles y ventanas) **encima** de la escala que Windows da a cada monitor, sin perder esa escala por monitor.
 
 Slint convierte píxeles lógicos (los de los `.slint`) en físicos con un solo factor por ventana. El backend winit lo toma de Windows al crear la ventana nativa y cuando ésta cambia de monitor. El ajuste consiste en darle a Slint `escala de Windows × porcentaje`.
 
@@ -25,7 +25,7 @@ Slint convierte píxeles lógicos (los de los `.slint`) en físicos con un solo 
 
 Archivos de `i-slint-backend-winit` y `i-slint-core` 1.19.1:
 
-- `winitwindowadapter.rs`, `overriding_scale_factor`, `ensure_window` y `dispatch_winit_window_event`: `overriding_scale_factor` lee `SLINT_SCALE_FACTOR` una sola vez (`OnceLock`) y `ensure_window` lo usa **en vez de** la escala de Windows; el manejador de `ScaleFactorChanged` consulta el entorno en cada aviso (`std::env::var`) y, si la variable existe, lo ignora. Reemplaza, no multiplica. **No es compatible con este ajuste:** con la variable definida Slint convierte los tamaños con su valor y tikray con `escala de Windows × porcentaje`. No usarla junto con `ui_scale`.
+- `winitwindowadapter.rs`, `overriding_scale_factor`, `ensure_window` y `dispatch_winit_window_event`: `overriding_scale_factor` lee `SLINT_SCALE_FACTOR` una sola vez (`OnceLock`) y `ensure_window` lo usa **en vez de** la escala de Windows; el manejador de `ScaleFactorChanged` consulta el entorno en cada aviso (`std::env::var`) y, si la variable existe, lo ignora. Reemplaza, no multiplica. **No es compatible con este ajuste:** con la variable definida Slint convierte los tamaños con su valor y nawisimi con `escala de Windows × porcentaje`. No usarla junto con `ui_scale`.
 - `winitwindowadapter.rs`, `ensure_window`: al crear la ventana nativa envía `ScaleFactorChanged` con `winit_window.scale_factor()` directamente a la ventana de Slint; el filtro de eventos no lo ve.
 - `winitwindowadapter.rs`, `dispatch_winit_window_event`: el filtro de `on_winit_window_event` corre antes que Slint y `PreventDefault` evita su manejo; el de `ScaleFactorChanged` solo reenvía la escala (no cambia el tamaño: de eso se encarga winit en `WM_DPICHANGED`, `winit-0.30.13/…/windows/event_loop.rs`).
 - `i-slint-core/window.rs`, `set_scale_factor`, y `i-slint-renderer-software/lib.rs`: la escala es una propiedad y el renderizador por software la lee en cada cuadro, así que cambiarla con la ventana abierta funciona.
@@ -33,7 +33,7 @@ Archivos de `i-slint-backend-winit` y `i-slint-core` 1.19.1:
 
 ## Probado con una maqueta (sin ver las ventanas)
 
-Una maqueta aparte (ventanas ocultas y fuera de pantalla, sin ejecutar tikray) con el backend winit y el renderizador por software, en un monitor a 125 %:
+Una maqueta aparte (ventanas ocultas y fuera de pantalla, sin ejecutar nawisimi) con el backend winit y el renderizador por software, en un monitor a 125 %:
 
 - La escala se pone bien al crear la ventana y al cambiar el porcentaje (100, 115, 125 y 150), en las dos direcciones, y el tamaño en píxeles de una ventana redimensionable queda en `tamaño lógico × escala` (±1 px por redondeo).
 - Los límites de tamaño de winit **no recortan** los tamaños que pide el programa (sí valen cuando el usuario arrastra los bordes, que no se probó).

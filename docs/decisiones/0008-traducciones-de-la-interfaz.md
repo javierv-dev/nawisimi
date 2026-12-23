@@ -8,7 +8,7 @@ La 1.0 tiene la interfaz en español e inglés. Toda la interfaz ya está escrit
 
 ## Decisión
 
-- **Idioma base: español.** La frase visible es la clave de traducción (gettext), con las reglas de `docs/nomenclatura.md` («Textos traducibles»). Solo existe la traducción al inglés: `crates/tikray/lang/en/LC_MESSAGES/tikray.po`.
+- **Idioma base: español.** La frase visible es la clave de traducción (gettext), con las reglas de `docs/nomenclatura.md` («Textos traducibles»). Solo existe la traducción al inglés: `crates/nawisimi/lang/en/LC_MESSAGES/nawisimi.po`.
 - **Slint:** traducciones incrustadas en el ejecutable (`with_bundled_translations`), sin contexto por defecto (`DefaultTranslationContext::None`), para que una frase repetida en varias ventanas se traduzca una sola vez. El idioma se elige con `slint::select_bundled_translation`: `"en"` para inglés y `""` para el español original.
 - **Rust:** un módulo `i18n` con una función `tr` que busca la frase en el mismo `.po`, incrustado con `include_str!`. Así hay un solo archivo de traducción para todo.
 - **Etiquetas de los proveedores:** siguen en inglés en el esquema (`SettingsSchema`); en español se traducen como hasta ahora y en inglés se muestran tal cual. Los nombres de idioma usan `Lang::english_name` en inglés.

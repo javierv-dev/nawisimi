@@ -4,7 +4,7 @@ Fecha: 2026-12-20 · Estado: aceptada
 
 ## Contexto
 
-La app necesita saber en qué idioma está el texto, sin conexión: para elegir la voz, para decidir si traduce al idioma de destino o al alternativo, y para avisarle al servicio de qué idioma parte. En un traductor se seleccionan frases cortas todo el tiempo, que es donde los detectores más fallan. Y tikray busca ser liviano.
+La app necesita saber en qué idioma está el texto, sin conexión: para elegir la voz, para decidir si traduce al idioma de destino o al alternativo, y para avisarle al servicio de qué idioma parte. En un traductor se seleccionan frases cortas todo el tiempo, que es donde los detectores más fallan. Y nawisimi busca ser liviano.
 
 ## Decisión
 
@@ -22,7 +22,7 @@ Medido con 28 frases cortas de 10 idiomas:
 | lingua (11 idiomas latinos) | — | +50 MB |
 | whatlang | 15/28 | < 1 MB |
 
-`tikray.exe` queda en 20 MB; con lingua pesaba 100 MB.
+`nawisimi.exe` queda en 20 MB; con lingua pesaba 100 MB.
 
 ## Consecuencias
 

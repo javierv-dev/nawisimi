@@ -15,6 +15,10 @@ env:
   # Misma versión que la crate `velopack` de Cargo.toml: el formato de los paquetes y el del
   # actualizador de la app deben coincidir.
   VPK_VERSION: 1.2.161
+  # Canal de los paquetes: lo leen `vpk download`, `pack` y `upload`. No es el de por defecto (`win`)
+  # porque ese lo leen las instalaciones con el nombre anterior, que tomarían estos paquetes como
+  # suyos. Cambiarlo dejaría sin actualizaciones a las instalaciones existentes. Decisión 0012.
+  VPK_CHANNEL: stable
   REPO_URL: ${{ github.server_url }}/${{ github.repository }}
   # Por una variable de entorno y no pegado en los scripts: así el nombre del tag nunca se
   # interpreta como código.
@@ -40,7 +44,7 @@ jobs:
           }
           $version = $Matches[1]
           $cargo = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
-            Where-Object name -eq 'tikray' | ForEach-Object version
+            Where-Object name -eq 'nawisimi' | ForEach-Object version
           if ($cargo -ne $version) {
             throw "El tag dice $version y Cargo.toml dice $cargo. Sube la versión en Cargo.toml y vuelve a crear el tag."
           }
@@ -51,7 +55,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Compila en release
-        run: cargo build --release --locked -p tikray
+        run: cargo build --release --locked -p nawisimi
 
       # El motor PaddleOCR (decisión 0011) está fuera del workspace y se compila con la CRT dinámica;
       # `run-cargo.ps1` lo hace. Va a su propia carpeta de salida para no mezclarse con `target`.
@@ -60,7 +64,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}\target-ocr
         run: |
-          ./engines/tikray-ocr/run-cargo.ps1 build --release --locked
+          ./engines/nawisimi-ocr/run-cargo.ps1 build --release --locked
           if ($LASTEXITCODE -ne 0) { throw "El motor no compiló ($LASTEXITCODE)" }
 
       - name: Instala vpk
@@ -77,25 +81,25 @@ jobs:
             $global:LASTEXITCODE = 0
           }
 
-      # packDir solo lleva lo que se instala: tikray.exe y el motor PaddleOCR con sus modelos y las DLL de
+      # packDir solo lleva lo que se instala: nawisimi.exe y el motor PaddleOCR con sus modelos y las DLL de
       # la CRT de Visual C++ (`install-engine.ps1`: descarga los modelos verificando su SHA-256, copia
       # las DLL de los redistribuibles de Visual Studio del runner y comprueba que el motor arranca).
       # No se copia DirectML.dll: el motor usa la del sistema. `vpk pack` incluye todo `dist`, con la
-      # carpeta `models`, y solo excluye los .pdb. `vpk` lo copia a %LOCALAPPDATA%\tikray\current.
+      # carpeta `models`, y solo excluye los .pdb. `vpk` lo copia a %LOCALAPPDATA%\nawisimi\current.
       - name: Empaqueta
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target\release\tikray.exe dist\
-          ./engines/tikray-ocr/install-engine.ps1 -Destination dist -Engine target-ocr\release\tikray-ocr.exe
+          Copy-Item target\release\nawisimi.exe dist\
+          ./engines/nawisimi-ocr/install-engine.ps1 -Destination dist -Engine target-ocr\release\nawisimi-ocr.exe
           Get-ChildItem dist -Recurse -File | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.FullName.Substring((Resolve-Path dist).Path.Length + 1) }
           vpk pack `
-            --packId tikray `
+            --packId nawisimi `
             --packVersion '${{ steps.version.outputs.version }}' `
             --packDir dist `
-            --mainExe tikray.exe `
-            --packTitle tikray `
-            --icon crates/tikray/assets/tikray.ico `
+            --mainExe nawisimi.exe `
+            --packTitle nawisimi `
+            --icon crates/nawisimi/assets/nawisimi.ico `
             --outputDir Releases
           if ($LASTEXITCODE -ne 0) { throw "vpk pack falló ($LASTEXITCODE)" }
 
@@ -112,7 +116,7 @@ jobs:
             --repoUrl $env:REPO_URL `
             --outputDir Releases `
             --tag $env:TAG `
-            --releaseName 'tikray ${{ steps.version.outputs.version }}' `
+            --releaseName 'nawisimi ${{ steps.version.outputs.version }}' `
             --publish `
             @extra
           if ($LASTEXITCODE -ne 0) { throw "vpk upload falló ($LASTEXITCODE)" }

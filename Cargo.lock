@@ -3223,6 +3223,117 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "308d96db8debc727c3fd9744aac51751243420e46edf401010908da7f8d5e57c"
 
 [[package]]
+name = "nawisimi"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "directories",
+ "nawisimi-core",
+ "nawisimi-ocr-paddle",
+ "nawisimi-platform-windows",
+ "nawisimi-providers",
+ "nawisimi-providers-unofficial",
+ "nawisimi-storage",
+ "raw-window-handle",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "velopack",
+ "winresource",
+]
+
+[[package]]
+name = "nawisimi-core"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "whichlang",
+]
+
+[[package]]
+name = "nawisimi-ocr-paddle"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "image",
+ "nawisimi-core",
+ "nawisimi-ocr-protocol",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "nawisimi-ocr-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "nawisimi-platform-windows"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "nawisimi-core",
+ "tokio",
+ "tracing",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "nawisimi-providers"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "nawisimi-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
+name = "nawisimi-providers-unofficial"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "nawisimi-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "nawisimi-storage"
+version = "0.3.0"
+dependencies = [
+ "directories",
+ "keyring",
+ "nawisimi-core",
+ "rusqlite",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5447,117 +5558,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
-]
-
-[[package]]
-name = "tikray"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "directories",
- "raw-window-handle",
- "serde_json",
- "slint",
- "slint-build",
- "tikray-core",
- "tikray-ocr-paddle",
- "tikray-platform-windows",
- "tikray-providers",
- "tikray-providers-unofficial",
- "tikray-storage",
- "tokio",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "velopack",
- "winresource",
-]
-
-[[package]]
-name = "tikray-core"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "whichlang",
-]
-
-[[package]]
-name = "tikray-ocr-paddle"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "image",
- "tempfile",
- "tikray-core",
- "tikray-ocr-protocol",
- "tokio",
- "tracing",
- "windows 0.101.0",
-]
-
-[[package]]
-name = "tikray-ocr-protocol"
-version = "0.1.0"
-
-[[package]]
-name = "tikray-platform-windows"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "tikray-core",
- "tokio",
- "tracing",
- "windows 0.101.0",
-]
-
-[[package]]
-name = "tikray-providers"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "futures-util",
- "reqwest",
- "serde",
- "serde_json",
- "tikray-core",
- "tokio",
- "wiremock",
-]
-
-[[package]]
-name = "tikray-providers-unofficial"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "futures-util",
- "reqwest",
- "serde",
- "serde_json",
- "tikray-core",
- "tokio",
- "tokio-tungstenite",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "tikray-storage"
-version = "0.2.0"
-dependencies = [
- "directories",
- "keyring",
- "rusqlite",
- "serde",
- "tempfile",
- "thiserror 2.0.21",
- "tikray-core",
- "toml",
 ]
 
 [[package]]

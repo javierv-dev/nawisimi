@@ -1,23 +1,23 @@
 [workspace]
 members = ["crates/*"]
 # El motor de PaddleOCR se compila aparte, con la CRT dinámica (decisión 0011).
-exclude = ["engines/tikray-ocr"]
+exclude = ["engines/nawisimi-ocr"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/javierv-dev/tikray"
+repository = "https://github.com/javierv-dev/nawisimi"
 
 [workspace.dependencies]
-tikray-core = { path = "crates/tikray-core" }
-tikray-providers = { path = "crates/tikray-providers" }
-tikray-platform-windows = { path = "crates/tikray-platform-windows" }
-tikray-providers-unofficial = { path = "crates/tikray-providers-unofficial" }
-tikray-storage = { path = "crates/tikray-storage" }
-tikray-ocr-protocol = { path = "crates/tikray-ocr-protocol" }
-tikray-ocr-paddle = { path = "crates/tikray-ocr-paddle" }
+nawisimi-core = { path = "crates/nawisimi-core" }
+nawisimi-providers = { path = "crates/nawisimi-providers" }
+nawisimi-platform-windows = { path = "crates/nawisimi-platform-windows" }
+nawisimi-providers-unofficial = { path = "crates/nawisimi-providers-unofficial" }
+nawisimi-storage = { path = "crates/nawisimi-storage" }
+nawisimi-ocr-protocol = { path = "crates/nawisimi-ocr-protocol" }
+nawisimi-ocr-paddle = { path = "crates/nawisimi-ocr-paddle" }
 anyhow = "1"
 async-trait = "0.1"
 directories = "6"
@@ -43,7 +43,7 @@ whichlang = "0.1"
 wiremock = "0.6"
 slint = "1.19"
 slint-build = "1.19"
-# Incrusta el ícono y la versión en el .exe (build.rs de tikray). Solo corre al compilar para Windows.
+# Incrusta el ícono y la versión en el .exe (build.rs de nawisimi). Solo corre al compilar para Windows.
 winresource = "0.1.34"
 windows = "0.101"
 # Instalación y actualizaciones (src/updates.rs). La versión de `vpk` en release.yml debe ser la misma.
@@ -51,7 +51,7 @@ velopack = "1.2.161"
 
 # Lints comunes. Cada crate los hereda con `[lints] workspace = true`.
 [workspace.lints.rust]
-# `deny` y no `forbid`: tikray-platform-windows necesita `unsafe` para windows-rs
+# `deny` y no `forbid`: nawisimi-platform-windows necesita `unsafe` para windows-rs
 # y lo permite con `#[allow(unsafe_code)]` solo en los módulos que lo usan.
 unsafe_code = "deny"
 
@@ -66,5 +66,5 @@ todo = "warn"
 [profile.dev.package."*"]
 opt-level = 2
 
-[profile.dev.package.tikray-platform-windows]
+[profile.dev.package.nawisimi-platform-windows]
 opt-level = 2

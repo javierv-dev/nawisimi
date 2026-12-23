@@ -23,7 +23,7 @@ Reglas de nombres y de escritura. Ante la duda, elegir el nombre más claro aunq
 
 | Elemento | Forma | Ejemplo |
 | --- | --- | --- |
-| Crate | `tikray-` + área, kebab-case | `tikray-storage` |
+| Crate | `nawisimi-` + área, kebab-case | `nawisimi-storage` |
 | Módulo y archivo | snake_case | `openai_compat.rs` |
 | Tipo, trait, enum | PascalCase | `OcrResult` |
 | Función, variable | snake_case | `recognize_region` |
@@ -81,7 +81,7 @@ Un id de proveedor no se renombra: está guardado en la configuración y el hist
 
 ## Ejecutables
 
-Todo ejecutable propio se llama `tikray.exe` o `tikray-<función>.exe`, con la función en kebab-case: `tikray-ocr.exe`. Así una sola regla con comodín (`tikray*.exe`) los identifica, por ejemplo en una excepción del antivirus. `Update.exe` es de Velopack y no se puede renombrar.
+Todo ejecutable propio se llama `nawisimi.exe` o `nawisimi-<función>.exe`, con la función en kebab-case: `nawisimi-ocr.exe`. Así una sola regla con comodín (`nawisimi*.exe`) los identifica, por ejemplo en una excepción del antivirus. `Update.exe` es de Velopack y no se puede renombrar.
 
 ## Git
 

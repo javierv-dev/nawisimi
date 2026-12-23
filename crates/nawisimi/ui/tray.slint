@@ -1,0 +1,37 @@
+export component TrayIcon inherits SystemTrayIcon {
+    icon: @image-url("icons/tray.png");
+    tooltip: "nawisimi";
+
+    callback open-window();
+    callback open-settings();
+    callback open-history();
+    callback open-about();
+    callback quit();
+
+    // Clic izquierdo sobre el ícono.
+    clicked => { root.open-window(); }
+
+    Menu {
+        MenuItem {
+            title: @tr("Abrir");
+            activated => { root.open-window(); }
+        }
+        MenuItem {
+            title: @tr("Configuración");
+            activated => { root.open-settings(); }
+        }
+        MenuItem {
+            title: @tr("Historial");
+            activated => { root.open-history(); }
+        }
+        MenuItem {
+            title: @tr("Acerca de");
+            activated => { root.open-about(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: @tr("Salir");
+            activated => { root.quit(); }
+        }
+    }
+}

@@ -1,0 +1,126 @@
+import { AboutSlint, Button, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// Ventana "Acerca de". Incluye AboutSlint: la licencia Royalty-free de Slint exige mostrarlo
+// (decisión 0004).
+export component AboutWindow inherits Window {
+    title: @tr("Acerca de nawisimi");
+    icon: @image-url("icons/tray.png");
+    preferred-width: 440px + Theme.constraints-refresh;
+    preferred-height: 620px;
+    min-width: 380px;
+    background: Theme.window;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <string> app-name: "nawisimi";
+    in property <string> version;
+    in property <string> license;
+    // Vacío = sin enlace.
+    in property <string> repository;
+    // Versión ya descargada que se instalará al cerrar nawisimi. Vacío = no hay ninguna.
+    in property <string> update-version;
+
+    private property <bool> repository-open-failed;
+
+    // AboutSlint es un widget estándar y sigue la paleta de Slint, no `Theme`.
+    private property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: 10px;
+                background: Theme.accent;
+                Text {
+                    text: "t";
+                    color: Theme.on-accent;
+                    font-size: 26px;
+                    font-weight: 700;
+                    accessible-role: none;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.app-name;
+                    font-size: 20px;
+                    font-weight: 700;
+                    color: Theme.text;
+                }
+                Text {
+                    text: @tr("Versión {}", root.version);
+                    font-size: 12px;
+                    color: Theme.muted;
+                }
+            }
+        }
+
+        if root.update-version != "": Text {
+            text: @tr("La versión {} se instalará al cerrar nawisimi.", root.update-version);
+            font-size: 12px;
+            color: Theme.accent;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: @tr("Traductor, OCR y lectura en voz alta para Windows. Compara varios servicios de traducción a la vez.");
+            font-size: 13px;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: @tr("Licencia: {}", root.license);
+                font-size: 12px;
+                color: Theme.muted;
+            }
+            if root.repository != "": Button {
+                text: root.repository;
+                accessible-label: @tr("Abrir el repositorio en el navegador");
+                accessible-description: root.repository;
+                clicked => { root.repository-open-failed = !Platform.open-url(root.repository); }
+            }
+            if root.repository-open-failed: Text {
+                text: @tr("No se pudo abrir el repositorio en el navegador.");
+                font-size: 12px;
+                color: Theme.error;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle {
+            border-radius: 8px;
+            background: Theme.subtle;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                Text {
+                    text: @tr("Servicios no oficiales");
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                Text {
+                    text: @tr("Google Translate (web), Microsoft Edge y la voz de Edge son servicios no oficiales: no tienen una API pública y pueden dejar de funcionar o cambiar sin aviso. Úsalos sin depender de ellos; para un uso estable, configura un servicio con tu propia clave de API.");
+                    font-size: 12px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        AboutSlint { }
+    }
+}

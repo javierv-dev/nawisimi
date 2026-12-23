@@ -4,7 +4,7 @@ Fecha: 2026-12-19 · Estado: aceptada
 
 ## Contexto
 
-Los traductores de escritorio existentes para Windows suelen ser pesados: mucha memoria en reposo y arranque lento. tikray busca lo contrario: liviano, rápido al abrir y con integración profunda con Windows (texto seleccionado, OCR, voz, atajos globales).
+Los traductores de escritorio existentes para Windows suelen ser pesados: mucha memoria en reposo y arranque lento. nawisimi busca lo contrario: liviano, rápido al abrir y con integración profunda con Windows (texto seleccionado, OCR, voz, atajos globales).
 
 ## Decisión
 

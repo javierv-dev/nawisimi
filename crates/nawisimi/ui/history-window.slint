@@ -1,0 +1,304 @@
+import { LineEdit, ScrollView, Palette } from "std-widgets.slint";
+import { Theme, Icons, Glyph, ButtonSurface, IconButton, SecondaryButton } from "theme.slint";
+
+// La traducción de un servicio dentro de una entrada del historial.
+export struct HistoryResultRow {
+    service: string,
+    // La traducción, o el mensaje de error si ese servicio falló.
+    text: string,
+    failed: bool,
+}
+
+export struct HistoryRow {
+    // "Inglés → Español"
+    languages: string,
+    // "hace 5 min"
+    when: string,
+    // Texto original, acortado para la lista.
+    source: string,
+    favorite: bool,
+    results: [HistoryResultRow],
+}
+
+// Chip que se enciende y se apaga (filtro de favoritos).
+component Chip inherits ButtonSurface {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> active;
+    height: 30px;
+    border-radius: 15px;
+    rest-border-width: 1px;
+    rest-border-color: active ? Theme.accent : Theme.border;
+    background: active ? Theme.accent-soft : self.has-hover ? Theme.subtle : transparent;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: active;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: center;
+        Glyph { text: root.glyph; font-size: 12px; color: root.active ? Theme.accent : Theme.muted; }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: root.active ? Theme.accent : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component HistoryWindow inherits Window {
+    title: @tr("Historial de nawisimi");
+    icon: @image-url("icons/tray.png");
+    preferred-width: 580px + Theme.constraints-refresh;
+    preferred-height: 680px;
+    min-width: 440px;
+    min-height: 360px;
+    background: Theme.window;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <[HistoryRow]> rows;
+    // Texto cuando no hay filas (vacío, sin resultados, historial no disponible).
+    in property <string> empty-text;
+    // Aviso breve, por ejemplo "Copiado".
+    in property <string> notice;
+    in-out property <string> query;
+    in-out property <bool> favorites-only;
+    // Pide confirmar antes de vaciar el historial; se muestra dentro de la ventana.
+    in-out property <bool> confirm-clear;
+    callback filter-changed();
+    callback toggle-favorite(int);
+    callback delete-entry(int);
+    callback clear-all(bool);
+    callback copy-result(int, int);
+
+    // Los widgets estándar siguen la paleta de Slint, no `Theme`: se la fuerza para que combinen.
+    private property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    function dismiss-confirmation() {
+        root.confirm-clear = false;
+        clear-trigger.focus-control();
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        VerticalLayout {
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    horizontal-stretch: 1;
+                    enabled: !root.confirm-clear;
+                    text <=> root.query;
+                    placeholder-text: @tr("Buscar en el texto y en las traducciones");
+                    accessible-label: @tr("Buscar en el historial");
+                    edited(text) => { root.filter-changed(); }
+                }
+                Chip {
+                    text: @tr("Favoritos");
+                    glyph: "\u{E735}";
+                    enabled: !root.confirm-clear;
+                    active: root.favorites-only;
+                    clicked => {
+                        root.favorites-only = !root.favorites-only;
+                        root.filter-changed();
+                    }
+                }
+                clear-trigger := SecondaryButton {
+                    text: @tr("Borrar todo");
+                    danger: true;
+                    enabled: !root.confirm-clear;
+                    clicked => {
+                        root.confirm-clear = true;
+                        cancel-clear.focus-control();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: root.confirm-clear ? confirmation-content.preferred-height + 10px : 0px;
+                Rectangle {
+                    x: 0px;
+                    y: 10px;
+                    height: confirmation-content.preferred-height;
+                    visible: root.confirm-clear;
+                    border-radius: 8px;
+                    background: Theme.error-soft;
+                    border-width: 1px;
+                    border-color: Theme.error.transparentize(60%);
+                    accessible-role: groupbox;
+                    accessible-label: confirmation-label.text;
+
+                    FocusScope {
+                        focus-on-click: false;
+                        focus-on-tab-navigation: false;
+                        capture-key-pressed(event) => {
+                            if (event.text == Key.Escape) {
+                                root.dismiss-confirmation();
+                                return accept;
+                            }
+                            // Solo las tres acciones de la confirmación participan en el ciclo.
+                            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                                if (event.modifiers.shift || event.text == Key.Backtab) {
+                                    if (cancel-clear.has-focus) { confirm-delete-all.focus-control(); }
+                                    else if (confirm-delete-all.has-focus) { keep-favorites.focus-control(); }
+                                    else { cancel-clear.focus-control(); }
+                                } else {
+                                    if (cancel-clear.has-focus) { keep-favorites.focus-control(); }
+                                    else if (keep-favorites.has-focus) { confirm-delete-all.focus-control(); }
+                                    else { cancel-clear.focus-control(); }
+                                }
+                                return accept;
+                            }
+                            reject
+                        }
+
+                        confirmation-content := VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            confirmation-label := Text {
+                                text: @tr("El borrado afecta a todo el historial, aunque hayas aplicado filtros. No se puede deshacer.");
+                                font-size: 13px;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                cancel-clear := SecondaryButton {
+                                    text: @tr("Cancelar");
+                                    enabled: root.confirm-clear;
+                                    clicked => { root.dismiss-confirmation(); }
+                                }
+                                keep-favorites := SecondaryButton {
+                                    text: @tr("Borrar y conservar favoritos");
+                                    enabled: root.confirm-clear;
+                                    danger: true;
+                                    clicked => {
+                                        root.dismiss-confirmation();
+                                        root.clear-all(true);
+                                    }
+                                }
+                                confirm-delete-all := SecondaryButton {
+                                    text: @tr("Borrar todo");
+                                    enabled: root.confirm-clear;
+                                    danger: true;
+                                    clicked => {
+                                        root.dismiss-confirmation();
+                                        root.clear-all(false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.notice != "": Text {
+            text: root.notice;
+            font-size: 12px;
+            color: Theme.accent;
+        }
+
+        if root.rows.length == 0: Text {
+            text: root.empty-text;
+            font-size: 13px;
+            color: Theme.muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+            vertical-alignment: center;
+        }
+
+        if root.rows.length > 0: ScrollView {
+            enabled: !root.confirm-clear;
+            vertical-stretch: 1;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 8px;
+                alignment: start;
+                for row[index] in root.rows: Rectangle {
+                    border-radius: 10px;
+                    background: Theme.card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 12px;
+                        padding-top: 8px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: row.languages;
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: row.when;
+                                font-size: 11px;
+                                color: Theme.muted;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { }
+                            IconButton {
+                                glyph: row.favorite ? "\u{E735}" : "\u{E734}";
+                                tooltip: row.favorite ? @tr("Quitar de favoritos") : @tr("Marcar como favorito");
+                                size: 28px;
+                                enabled: !root.confirm-clear;
+                                active: row.favorite;
+                                clicked => { root.toggle-favorite(index); }
+                            }
+                            IconButton {
+                                glyph: Icons.delete;
+                                tooltip: @tr("Borrar esta entrada");
+                                size: 28px;
+                                enabled: !root.confirm-clear;
+                                clicked => { root.delete-entry(index); }
+                            }
+                        }
+                        Text {
+                            text: row.source;
+                            font-size: 13px;
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                        Rectangle { height: 1px; background: Theme.border; }
+                        for result[result-index] in row.results: HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: result.service;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: Theme.muted;
+                                }
+                                Text {
+                                    text: result.text;
+                                    font-size: 14px;
+                                    color: result.failed ? Theme.error : Theme.text;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if !result.failed: IconButton {
+                                glyph: Icons.copy;
+                                tooltip: @tr("Copiar la traducción");
+                                size: 28px;
+                                enabled: !root.confirm-clear;
+                                clicked => { root.copy-result(index, result-index); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

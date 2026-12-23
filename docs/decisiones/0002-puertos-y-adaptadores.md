@@ -8,10 +8,10 @@ La app combina piezas que cambian por razones distintas: servicios web que se ro
 
 ## Decisión
 
-- Un núcleo (`tikray-core`) define los tipos y los contratos (traits). No depende de Windows, la interfaz, HTTP ni SQLite.
+- Un núcleo (`nawisimi-core`) define los tipos y los contratos (traits). No depende de Windows, la interfaz, HTTP ni SQLite.
 - Cada adaptador (proveedores, plataforma, almacenamiento) es un crate que implementa esos contratos.
 - Las dependencias siempre apuntan hacia el núcleo. Ningún adaptador depende de otro.
-- El binario `tikray` crea los adaptadores y los conecta.
+- El binario `nawisimi` crea los adaptadores y los conecta.
 
 El detalle está en [arquitectura.md](../arquitectura.md).
 

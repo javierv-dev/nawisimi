@@ -4,7 +4,7 @@ Fecha: 2026-12-19 · Estado: aceptada
 
 ## Contexto
 
-tikray tiene licencia MIT. Slint se ofrece bajo tres licencias: GPLv3, una comercial de pago y una [Royalty-free para apps de escritorio](https://slint.dev/legal/royalty-free/) (versión 2.0). Usarlo bajo GPLv3 obligaría a distribuir el binario de tikray bajo GPL.
+nawisimi tiene licencia MIT. Slint se ofrece bajo tres licencias: GPLv3, una comercial de pago y una [Royalty-free para apps de escritorio](https://slint.dev/legal/royalty-free/) (versión 2.0). Usarlo bajo GPLv3 obligaría a distribuir el binario de nawisimi bajo GPL.
 
 ## Decisión
 
@@ -17,9 +17,9 @@ La licencia pide solo una de las dos; se cumplen ambas para no depender de una s
 
 ## Consecuencias
 
-- El código de tikray sigue siendo MIT.
+- El código de nawisimi sigue siendo MIT.
 - El MVP necesita una ventana "Acerca de", accesible desde el menú de la bandeja.
-- La licencia prohíbe distribuir Slint por separado y usarlo en sistemas embebidos. Ninguna de las dos cosas aplica a tikray.
+- La licencia prohíbe distribuir Slint por separado y usarlo en sistemas embebidos. Ninguna de las dos cosas aplica a nawisimi.
 
 ## Descartado
 
