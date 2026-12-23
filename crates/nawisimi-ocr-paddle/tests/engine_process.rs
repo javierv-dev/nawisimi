@@ -20,7 +20,9 @@ const FAKE_ENGINE: &str = env!("CARGO_BIN_EXE_nawisimi-ocr-fake");
 /// Lleva también una `DirectML.dll` vacía: sin ella el adaptador se niega a lanzar nada, y los
 /// equipos de CI pueden no tener la de `System32`.
 fn install(mode: &str) -> TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    // Dentro de `target` y no en la carpeta temporal del sistema: un ejecutable recién copiado ahí
+    // hace saltar al antivirus, que lo retiene mientras lo analiza.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     fs::copy(FAKE_ENGINE, dir.path().join(ENGINE_EXE_NAME)).unwrap();
     fs::write(dir.path().join("DirectML.dll"), b"").unwrap();
     fs::create_dir(dir.path().join(MODELS_DIR_NAME)).unwrap();
