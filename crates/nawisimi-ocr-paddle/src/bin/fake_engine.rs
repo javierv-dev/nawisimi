@@ -23,22 +23,45 @@ use nawisimi_ocr_protocol::{
     EngineError, ErrorCode, Line, PROTOCOL_VERSION, Request, Response, read_request, write_response,
 };
 
-fn process_is_alive(pid: u32) -> bool {
+/// Si `pid` es otro motor vivo de esta misma instalación. El PID solo no basta: Windows lo reasigna
+/// enseguida, y con varias pruebas a la vez puede tocarle a un proceso ajeno. Cada prueba tiene su
+/// carpeta, así que la ruta del ejecutable lo distingue.
+fn sibling_is_alive(pid: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        WaitForSingleObject,
     };
-    // SAFETY: el handle se abre, se consulta y se cierra aquí mismo.
+    // SAFETY: el handle se abre, se consulta y se cierra aquí mismo; el del proceso actual es un
+    // valor fijo que no se cierra.
     unsafe {
-        let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let Ok(handle) = OpenProcess(access, false, pid) else {
             return false;
         };
-        let alive = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        let alive = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT
+            && image_path(handle) == image_path(GetCurrentProcess());
         let _ = CloseHandle(handle);
         alive
     }
 }
 
+fn image_path(process: windows::Win32::Foundation::HANDLE) -> Option<String> {
+    use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+    let mut buffer = [0u16; 1024];
+    let mut len = buffer.len() as u32;
+    // SAFETY: el búfer es local y `len` lleva su capacidad.
+    unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .ok()?;
+    Some(String::from_utf16_lossy(&buffer[..len as usize]))
+}
 /// Anota el arranque y avisa si un motor anterior de la misma carpeta seguía vivo.
 fn log_start(dir: &Path) {
     let starts = dir.join("starts.log");
@@ -46,7 +69,7 @@ fn log_start(dir: &Path) {
     if previous
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
-        .any(process_is_alive)
+        .any(sibling_is_alive)
         && let Ok(mut log) = fs::OpenOptions::new()
             .create(true)
             .append(true)
