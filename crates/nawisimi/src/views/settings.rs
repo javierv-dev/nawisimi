@@ -14,6 +14,7 @@ use nawisimi_core::Lang;
 use nawisimi_core::settings_schema::{FieldKind, SettingValue, SettingsSchema, SettingsValues};
 use nawisimi_core::{ProviderDescriptor, TranslateProvider};
 use nawisimi_ocr_paddle::Unavailable;
+use nawisimi_platform_windows::autostart;
 use nawisimi_platform_windows::hotkeys::Hotkey;
 use nawisimi_storage::{
     AppConfig, DEFAULT_UI_SCALE, OcrEngine, Shortcuts, ThemeMode, UI_SCALES, UiLanguage,
@@ -968,6 +969,7 @@ impl SettingsView {
         self.ui
             .set_proxy_text(config.proxy.as_deref().unwrap_or_default().into());
         self.ui.set_check_updates(config.check_updates);
+        self.ui.set_start_with_windows(autostart::is_enabled());
         self.ui.set_general_message("".into());
     }
 
@@ -999,6 +1001,16 @@ impl SettingsView {
             .ok()
             .and_then(|index| voices.get(index))
             .map_or(registry::WINDOWS_SPEECH.id, |voice| voice.id);
+
+        // Vive en el registro y no en la configuración. Se escribe solo si cambió.
+        let start_with_windows = self.ui.get_start_with_windows();
+        if start_with_windows != autostart::is_enabled()
+            && let Err(error) = autostart::set_enabled(start_with_windows)
+        {
+            tracing::warn!("no se pudo cambiar el arranque con Windows: {error}");
+            self.set_general_message(&save_failed(&error.into()), true);
+            return;
+        }
 
         let result = app::core().update_config(|config| {
             config.target_lang = target;

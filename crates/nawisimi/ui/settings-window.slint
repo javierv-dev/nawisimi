@@ -215,6 +215,7 @@ export component SettingsWindow inherits Window {
     in property <string> ocr-engine-note;
     in-out property <string> proxy-text;
     in-out property <bool> check-updates;
+    in-out property <bool> start-with-windows;
     in property <string> general-message;
     in property <bool> general-message-is-error;
     callback save-general();
@@ -395,6 +396,14 @@ export component SettingsWindow inherits Window {
                         accessible-label: @tr("Proxy");
                     }
                     Hint { text: @tr("Vacío = sin proxy. Formatos: http://, https:// o socks5://. Se usa en todos los servicios de traducción; sin usuario ni clave."); }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    Switch {
+                        text: @tr("Abrir nawisimi al iniciar Windows");
+                        checked <=> root.start-with-windows;
+                    }
+                    Hint { text: @tr("Se abre en la bandeja, sin mostrar la ventana, y los atajos quedan listos."); }
                 }
                 VerticalLayout {
                     spacing: 4px;

@@ -10,6 +10,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
+use nawisimi_platform_windows::autostart;
 use nawisimi_storage::AppConfig;
 use velopack::sources::GithubSource;
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp, VelopackAsset};
@@ -32,7 +33,13 @@ static DOWNLOADED: Mutex<Option<Downloaded>> = Mutex::new(None);
 /// versión descargada que no se llegó a instalar, la instala y reinicia la app. Fuera de una
 /// instalación de Velopack (por ejemplo con `cargo run`) no hace nada.
 pub fn init() {
-    VelopackApp::build().run();
+    VelopackApp::build()
+        // Sin esto, Windows seguiría buscando en cada arranque un ejecutable que ya no existe. El
+        // error se ignora: aún no hay log y no debe detener la desinstalación.
+        .on_before_uninstall_fast_callback(|_| {
+            let _ = autostart::set_enabled(false);
+        })
+        .run();
 }
 
 /// Busca una versión nueva y, si la hay, la descarga. Vuelve enseguida: el trabajo corre en un hilo

@@ -1,6 +1,7 @@
 //! Integración con Windows. No conoce Slint: recibe el HWND como entero.
 
 pub mod audio;
+pub mod autostart;
 pub mod capture;
 pub mod clipboard;
 pub mod clipboard_watch;

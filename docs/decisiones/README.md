@@ -16,5 +16,6 @@ Cada archivo registra una decisión importante: qué se decidió, por qué y qu�
 | [0010](0010-tamano-de-la-interfaz.md) | Tamaño de la interfaz: escala de Windows por monitor × un porcentaje elegido | Aceptada |
 | [0011](0011-motor-paddleocr.md) | PaddleOCR como segundo motor de OCR, en un proceso aparte con el OCR de Windows como respaldo | Aceptada |
 | [0012](0012-cambio-de-nombre.md) | El proyecto pasa a llamarse nawisimi | Aceptada |
+| [0013](0013-arranque-con-windows.md) | Arranque con Windows mediante la clave `Run` del usuario | Aceptada |
 
 Formato de cada archivo: **Contexto** (el problema), **Decisión**, **Consecuencias** (qué se gana y qué se paga) y **Descartado** (alternativas y por qué no).

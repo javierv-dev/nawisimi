@@ -127,6 +127,7 @@ nawisimi/
     │       ├── selection.rs         # UI Automation, con Ctrl+C como respaldo
     │       ├── capture.rs
     │       ├── clipboard.rs
+    │       ├── autostart.rs         # arranque con Windows (decisión 0013)
     │       ├── locale.rs            # idioma de la interfaz de Windows
     │       ├── single_instance.rs
     │       ├── ocr.rs               # Windows.Media.Ocr como OcrProvider

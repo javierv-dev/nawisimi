@@ -258,6 +258,12 @@ msgstr "Proxy"
 msgid "Vacío = sin proxy. Formatos: http://, https:// o socks5://. Se usa en todos los servicios de traducción; sin usuario ni clave."
 msgstr "Empty = no proxy. Formats: http://, https:// or socks5://. Used for all translation services; no username or password."
 
+msgid "Abrir nawisimi al iniciar Windows"
+msgstr "Open nawisimi when Windows starts"
+
+msgid "Se abre en la bandeja, sin mostrar la ventana, y los atajos quedan listos."
+msgstr "It opens in the tray, without showing the window, and the shortcuts are ready."
+
 msgid "Buscar actualizaciones automáticamente"
 msgstr "Check for updates automatically"
 
