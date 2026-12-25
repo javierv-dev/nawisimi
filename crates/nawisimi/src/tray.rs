@@ -7,7 +7,7 @@ use crate::views::{about, history, main_window::MainWindowView, settings};
 pub fn create(view: Rc<MainWindowView>) -> Result<TrayIcon, slint::PlatformError> {
     let tray = TrayIcon::new()?;
 
-    tray.on_open_window(move || view.show_centered(true));
+    tray.on_open_window(move || view.open());
     tray.on_open_settings(settings::open);
     tray.on_open_history(history::open);
     tray.on_open_about(about::open);

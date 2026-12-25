@@ -231,7 +231,7 @@ impl MainWindowView {
                             view.hide();
                         }
                     }),
-                    // Abierta sin foco (selección u OCR), un clic dentro significa que el usuario
+                    // Abierta sin foco (OCR), un clic dentro significa que el usuario
                     // quiere editar: la ventana toma el foco para que el teclado llegue a ella.
                     WindowEvent::MouseInput {
                         state: ElementState::Pressed,
@@ -250,14 +250,16 @@ impl MainWindowView {
         Ok(view)
     }
 
+    /// Abre la ventana para escribir. No viene de una selección: no hay nada que avisar.
+    pub fn open(self: &Rc<Self>) {
+        self.ui.set_notice(Notice::None);
+        self.show_centered(true);
+    }
+
     /// Muestra la ventana centrada en el monitor del cursor. Con `take_focus == false`, la app de origen conserva el
     /// foco y su selección.
-    pub fn show_centered(self: &Rc<Self>, take_focus: bool) {
+    fn show_centered(self: &Rc<Self>, take_focus: bool) {
         self.takes_focus.set(take_focus);
-        if take_focus {
-            // Abrir la ventana para escribir no viene de una selección: no hay nada que avisar.
-            self.ui.set_notice(Notice::None);
-        }
         // La escala va antes que todo: el alto de la ventana y su tamaño en píxeles dependen de
         // ella. Casi siempre ya está al día (no hace nada); la ventana nativa nace con la escala
         // de Windows sola.
@@ -267,12 +269,7 @@ impl MainWindowView {
         self.place_centered();
 
         if let Some(hwnd) = self.hwnd.get() {
-            popup::set_no_activate(hwnd, !take_focus);
-            popup::show(hwnd, take_focus);
-            if take_focus {
-                self.ui.invoke_focus_input();
-            }
-            self.watch_outside_clicks(hwnd);
+            self.reveal(hwnd, take_focus);
             self.ui.window().request_redraw();
             return;
         }
@@ -296,17 +293,27 @@ impl MainWindowView {
                 // píxeles lo pone `place_centered`, antes de mostrarla.
                 views::apply_scale(&view.ui, Fit::SelfSized);
                 view.place_centered();
-                popup::set_no_activate(hwnd, !take_focus);
-                popup::show(hwnd, take_focus);
-                if take_focus {
-                    view.ui.invoke_focus_input();
-                }
-                view.watch_outside_clicks(hwnd);
+                view.reveal(hwnd, take_focus);
             });
         });
     }
 
-    /// Oculta la ventana abierta sin foco (selección u OCR) cuando se hace clic fuera de ella,
+    /// Muestra la ventana ya colocada. Si Windows no le da el foco, se comporta como una abierta sin
+    /// foco: un clic fuera la oculta y uno dentro la activa.
+    fn reveal(self: &Rc<Self>, hwnd: isize, take_focus: bool) {
+        popup::set_no_activate(hwnd, !take_focus);
+        let focused = popup::show(hwnd, take_focus);
+        if take_focus {
+            self.ui.invoke_focus_input();
+            if !focused {
+                tracing::warn!("Windows no le dio el foco a la ventana principal");
+                self.takes_focus.set(false);
+            }
+        }
+        self.watch_outside_clicks(hwnd);
+    }
+
+    /// Oculta la ventana abierta sin foco (OCR) cuando se hace clic fuera de ella,
     /// salvo que esté fijada. Con foco no hace falta: lo resuelve `Focused(false)`.
     fn watch_outside_clicks(self: &Rc<Self>, hwnd: isize) {
         self.outside_click_timer.stop();
@@ -343,8 +350,8 @@ impl MainWindowView {
         });
     }
 
-    /// Abre la ventana sin foco con un texto que viene de fuera (la selección o el OCR) y su
-    /// traducción. Sin texto, deja la entrada vacía y muestra `notice`.
+    /// Abre la ventana con el texto seleccionado en otra app y su traducción, y el cursor en la
+    /// entrada para corregirlo. Sin texto, deja la entrada vacía y muestra `notice`.
     pub fn show_source(self: &Rc<Self>, text: Option<String>, notice: Notice) {
         match text {
             Some(text) => {
@@ -354,10 +361,11 @@ impl MainWindowView {
             }
             None => self.show_empty(notice),
         }
-        self.show_centered(false);
+        self.ui.invoke_cursor_to_end();
+        self.show_centered(true);
     }
 
-    /// Abre la ventana sin foco con un texto tomado del portapapeles (terminales) y su traducción.
+    /// Igual que [`Self::show_source`], con un texto tomado del portapapeles (terminales).
     /// El aviso dice hace cuánto se copió, para que el usuario note si no era lo que quería.
     pub fn show_clipboard_source(self: &Rc<Self>, text: String, age: Duration) {
         self.ui.set_source_text(text.into());
@@ -369,7 +377,8 @@ impl MainWindowView {
                 .set_clipboard_age(i32::try_from(age.as_secs()).unwrap_or(i32::MAX));
             self.ui.set_notice(Notice::ClipboardText);
         }
-        self.show_centered(false);
+        self.ui.invoke_cursor_to_end();
+        self.show_centered(true);
     }
 
     /// Abre la ventana sin foco con el texto del OCR en la entrada, traducido. El aviso dice si el

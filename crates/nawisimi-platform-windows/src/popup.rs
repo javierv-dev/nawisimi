@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, INPUT, INPUT_MOUSE, SendInput, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GWL_EXSTYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
@@ -154,7 +154,8 @@ pub fn set_no_activate(raw: isize, enabled: bool) {
 }
 
 /// Muestra la ventana encima de las demás. Con `activate == false` el foco se queda donde estaba.
-pub fn show(raw: isize, activate: bool) {
+/// Devuelve si la ventana quedó activa: Windows puede negarle el foco.
+pub fn show(raw: isize, activate: bool) -> bool {
     let window = hwnd(raw);
     // SAFETY: las llamadas no reciben punteros; con un HWND que ya no existe, solo fallan. Su
     // resultado se ignora a propósito: mostrar es de mejor esfuerzo y no hay nada que reintentar.
@@ -169,9 +170,22 @@ pub fn show(raw: isize, activate: bool) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
-        if activate {
+        if !activate {
+            return false;
+        }
+        let _ = SetForegroundWindow(window);
+        if GetForegroundWindow() != window {
+            // Windows solo cede el foco al proceso que recibió la última entrada. Leer la selección
+            // tarda, y soltar el atajo ya cuenta como entrada para la otra app. Un evento de mouse
+            // vacío (no mueve ni pulsa nada) vuelve a poner a nawisimi como el último.
+            let nothing = INPUT {
+                r#type: INPUT_MOUSE,
+                ..Default::default()
+            };
+            SendInput(&[nothing], size_of::<INPUT>() as i32);
             let _ = SetForegroundWindow(window);
         }
+        GetForegroundWindow() == window
     }
 }
 

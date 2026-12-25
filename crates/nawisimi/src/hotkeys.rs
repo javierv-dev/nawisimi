@@ -245,7 +245,7 @@ fn with_views_later(action: impl FnOnce(&Views) + Send + 'static) {
 /// Abre la ventana principal con foco, desde cualquier hilo. La usa la instancia única cuando otra
 /// copia de la app intenta arrancar.
 pub fn open_main_window() {
-    with_views_later(|views| views.main.show_centered(true));
+    with_views_later(|views| views.main.open());
 }
 
 /// Pasa la región elegida por el OCR (en el runtime, sin bloquear la UI), copia el texto al

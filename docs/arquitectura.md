@@ -368,4 +368,5 @@ Detalle y mediciones en la [decisión 0005](decisiones/0005-resultado-del-protot
 - Atajos globales: `RegisterHotKey` directo con windows-rs, en un hilo propio con su `GetMessageW`.
 - Capa de selección de captura: ventana de Slint sin marco con la foto congelada de la pantalla.
 - Reproducción de audio: `MediaPlayer` de WinRT.
-- Popup junto al cursor sin robar el foco: Slint crea la ventana sin activarla y `nawisimi-platform-windows` la muestra con `SW_SHOWNOACTIVATE` y `WS_EX_NOACTIVATE`.
+- Foco: con el atajo de selección la ventana toma el foco después de leer el texto, para poder corregirlo; con la captura (OCR) se abre sin quitárselo a la otra app.
+- Popup sin robar el foco: Slint crea la ventana sin activarla y `nawisimi-platform-windows` la muestra con `SW_SHOWNOACTIVATE` y `WS_EX_NOACTIVATE`.

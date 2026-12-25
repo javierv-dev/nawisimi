@@ -485,6 +485,12 @@ export component MainWindow inherits Window {
         input.focus();
     }
 
+    // Deja el cursor al final del texto, sin nada seleccionado.
+    public function cursor-to-end() {
+        input.select-all();
+        input.clear-selection();
+    }
+
     // Menú abierto: 0 ninguno · 1 idioma de origen · 2 idioma de destino · 3 opciones de una tarjeta.
     // Rust la pone en 0 al rehacer las tarjetas: un menú ⋯ abierto quedaría sobre otra tarjeta.
     in-out property <int> menu: 0;
