@@ -231,7 +231,7 @@ impl MainWindowView {
                             view.hide();
                         }
                     }),
-                    // Abierta sin foco (OCR), un clic dentro significa que el usuario
+                    // Abierta sin foco (Windows se lo negó), un clic dentro significa que el usuario
                     // quiere editar: la ventana toma el foco para que el teclado llegue a ella.
                     WindowEvent::MouseInput {
                         state: ElementState::Pressed,
@@ -313,7 +313,7 @@ impl MainWindowView {
         self.watch_outside_clicks(hwnd);
     }
 
-    /// Oculta la ventana abierta sin foco (OCR) cuando se hace clic fuera de ella,
+    /// Oculta la ventana abierta sin foco (Windows se lo negó) cuando se hace clic fuera de ella,
     /// salvo que esté fijada. Con foco no hace falta: lo resuelve `Focused(false)`.
     fn watch_outside_clicks(self: &Rc<Self>, hwnd: isize) {
         self.outside_click_timer.stop();
@@ -381,7 +381,7 @@ impl MainWindowView {
         self.show_centered(true);
     }
 
-    /// Abre la ventana sin foco con el texto del OCR en la entrada, traducido. El aviso dice si el
+    /// Igual que [`Self::show_source`], con el texto del OCR. El aviso dice si el
     /// texto quedó en el portapapeles. Sin texto, deja la entrada vacía y muestra `notice`.
     pub fn show_recognized(
         self: &Rc<Self>,
@@ -410,7 +410,8 @@ impl MainWindowView {
             }
             None => self.show_empty(notice),
         }
-        self.show_centered(false);
+        self.ui.invoke_cursor_to_end();
+        self.show_centered(true);
     }
 
     fn show_empty(&self, notice: Notice) {
