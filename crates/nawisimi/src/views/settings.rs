@@ -15,7 +15,7 @@ use nawisimi_core::settings_schema::{FieldKind, SettingValue, SettingsSchema, Se
 use nawisimi_core::{ProviderDescriptor, TranslateProvider};
 use nawisimi_ocr_paddle::Unavailable;
 use nawisimi_platform_windows::autostart;
-use nawisimi_platform_windows::hotkeys::Hotkey;
+use nawisimi_platform_windows::hotkeys::{HeldKeys, Hotkey};
 use nawisimi_storage::{
     AppConfig, DEFAULT_UI_SCALE, OcrEngine, Shortcuts, ThemeMode, UI_SCALES, UiLanguage,
 };
@@ -757,11 +757,17 @@ struct State {
     form_message: Option<(String, bool)>,
     shortcut_texts: Vec<String>,
     shortcut_errors: Vec<String>,
+    /// Atajo que se está grabando.
+    recording: Option<usize>,
+    /// Los atajos globales están sueltos: desde que empieza la grabación hasta que se cancela o se
+    /// sueltan las teclas.
+    hotkeys_suspended: bool,
 }
 
 struct SettingsView {
     ui: SettingsWindow,
     services: Rc<VecModel<ServiceRow>>,
+    shortcuts: Rc<VecModel<ShortcutRow>>,
     state: RefCell<State>,
 }
 
@@ -804,9 +810,12 @@ impl SettingsView {
         super::setup_secondary_window(&ui);
         let services = Rc::new(VecModel::default());
         ui.set_services(services.clone().into());
+        let shortcuts = Rc::new(VecModel::default());
+        ui.set_shortcuts(shortcuts.clone().into());
         let view = Rc::new(Self {
             ui,
             services,
+            shortcuts,
             state: RefCell::new(State {
                 translators: registry::translate_descriptors(),
                 selected: None,
@@ -814,6 +823,8 @@ impl SettingsView {
                 form_message: None,
                 shortcut_texts: Vec::new(),
                 shortcut_errors: Vec::new(),
+                recording: None,
+                hotkeys_suspended: false,
             }),
         });
         view.connect();
@@ -878,15 +889,26 @@ impl SettingsView {
         ui.on_shortcut_edited({
             let weak = weak.clone();
             move |index, text| {
-                with_view(&weak, |view| {
-                    let mut state = view.state.borrow_mut();
-                    if let Some(slot) = usize::try_from(index)
-                        .ok()
-                        .and_then(|index| state.shortcut_texts.get_mut(index))
-                    {
-                        *slot = text.to_string();
-                    }
-                });
+                with_view(&weak, |view| view.edit_shortcut(index, text.as_str()));
+            }
+        });
+        ui.on_record_shortcut({
+            let weak = weak.clone();
+            move |index| with_view(&weak, |view| view.record_shortcut(index))
+        });
+        ui.on_shortcut_key_changed({
+            let weak = weak.clone();
+            move |pressed| with_view(&weak, |view| view.shortcut_key_changed(pressed))
+        });
+        ui.on_stop_recording({
+            let weak = weak.clone();
+            move || with_view(&weak, SettingsView::stop_recording)
+        });
+        ui.window().on_close_requested({
+            let weak = weak.clone();
+            move || {
+                with_view(&weak, SettingsView::stop_recording);
+                slint::CloseRequestResponse::HideWindow
             }
         });
         ui.on_save_shortcuts({
@@ -1401,10 +1423,102 @@ impl SettingsView {
                     .into(),
             })
             .collect();
-        self.ui.set_shortcuts(ModelRc::new(VecModel::from(rows)));
+        // Se cambian las filas sin reemplazar el modelo: así el campo conserva el foco.
+        if self.shortcuts.row_count() == rows.len() {
+            for (index, row) in rows.into_iter().enumerate() {
+                self.shortcuts.set_row_data(index, row);
+            }
+        } else {
+            self.shortcuts.set_vec(rows);
+        }
+    }
+
+    fn set_shortcuts_message(&self, text: &str) {
+        self.ui.set_shortcuts_message(text.into());
+        self.ui.set_shortcuts_message_is_error(false);
+    }
+
+    /// El usuario escribió el atajo o lo quitó (texto vacío).
+    fn edit_shortcut(&self, index: i32, text: &str) {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(slot) = state.shortcut_texts.get_mut(index) {
+                *slot = text.to_owned();
+            }
+            // Todos: un «Ya se usa en…» de otra fila puede haber dejado de ser cierto.
+            state.shortcut_errors.fill(String::new());
+        }
+        self.set_shortcuts_message("");
+        self.show_shortcuts();
+    }
+
+    fn record_shortcut(&self, index: i32) {
+        let Ok(index_usize) = usize::try_from(index) else {
+            return;
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.recording = Some(index_usize);
+            state.hotkeys_suspended = true;
+        }
+        crate::hotkeys::suspend();
+        self.set_shortcuts_message("");
+        self.ui.set_held_keys("".into());
+        self.ui.set_recording_index(index);
+    }
+
+    /// Una tecla cambió en el campo de un atajo: si la combinación está completa, queda elegida.
+    fn shortcut_key_changed(&self, pressed: bool) {
+        let held = HeldKeys::read();
+        let recording = self.state.borrow().recording;
+        let Some(index) = recording else {
+            // Los atajos vuelven al soltar todo: registrados antes, la repetición de las teclas que
+            // siguen pulsadas podría dispararlos.
+            if held.is_empty() {
+                self.stop_recording();
+            }
+            return;
+        };
+        // Solo al pulsar: al soltar quedan combinaciones a medias.
+        let Some(shortcut) = held.shortcut().filter(|_| pressed) else {
+            self.ui.set_held_keys(held.modifiers_text().into());
+            return;
+        };
+        let check = {
+            let mut state = self.state.borrow_mut();
+            state.recording = None;
+            if let Some(slot) = state.shortcut_texts.get_mut(index) {
+                *slot = shortcut;
+            }
+            let check = validate_shortcuts(&shortcut_labels(), &state.shortcut_texts);
+            state.shortcut_errors.clone_from(&check.errors);
+            check
+        };
+        self.ui.set_recording_index(-1);
+        if check.is_ok() {
+            self.set_shortcuts_message(&tr("Falta guardar los cambios."));
+        }
+        self.show_shortcuts();
+    }
+
+    /// Termina la grabación, si la hay, y vuelve a registrar los atajos guardados.
+    fn stop_recording(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.recording = None;
+            if !std::mem::take(&mut state.hotkeys_suspended) {
+                return;
+            }
+        }
+        self.ui.set_recording_index(-1);
+        crate::hotkeys::reload();
     }
 
     fn save_shortcuts(&self) {
+        self.stop_recording();
         let texts = self.state.borrow().shortcut_texts.clone();
         let check = validate_shortcuts(&shortcut_labels(), &texts);
         if !check.is_ok() {
@@ -1442,6 +1556,7 @@ impl SettingsView {
     }
 
     fn reset_shortcuts(&self) {
+        self.stop_recording();
         let mut state = self.state.borrow_mut();
         state.shortcut_texts = shortcut_list(&Shortcuts::default());
         state.shortcut_errors = vec![String::new(); SHORTCUT_COUNT];

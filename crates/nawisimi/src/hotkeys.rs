@@ -70,6 +70,12 @@ pub fn reload() -> Unregistered {
     apply()
 }
 
+/// Suelta los atajos hasta el próximo [`reload`]. Mientras el usuario elige uno pulsándolo, Windows
+/// se quedaría con los ya registrados y la ventana de configuración no los recibiría. Hilo de la UI.
+pub fn suspend() {
+    LISTENER.with(|cell| cell.borrow_mut().take());
+}
+
 /// Hilo de la UI: (re)crea la escucha según `AppConfig::shortcuts`.
 fn apply() -> Unregistered {
     // Primero se suelta la escucha anterior: sus atajos quedan libres para registrarlos de nuevo.

@@ -13,8 +13,8 @@ use std::thread::{self, JoinHandle};
 
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey,
+    GetKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT, WM_USER,
@@ -72,6 +72,85 @@ fn virtual_key(name: &str) -> Option<u32> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// Nombre de una tecla admitida, el que lee [`virtual_key`].
+fn key_name(key: u32) -> Option<String> {
+    match key {
+        0x20 => Some("Space".to_owned()),
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(key).map(String::from),
+        0x70..=0x87 => Some(format!("F{}", key - 0x6F)),
+        _ => None,
+    }
+}
+
+/// Teclas pulsadas en este momento, para elegir un atajo pulsándolo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldKeys {
+    modifiers: u32,
+    key: Option<String>,
+}
+
+impl HeldKeys {
+    /// Lee el teclado. Se llama desde el hilo de la ventana con foco, al recibir una tecla:
+    /// `GetKeyState` da el estado que corresponde a ese mensaje. Se consulta el código de cada tecla
+    /// y no el texto que produce, porque con modificadores el texto cambia (`Shift+1` es `!`).
+    pub fn read() -> Self {
+        Self::from_state(|key| {
+            // SAFETY: solo consulta el estado de una tecla. El bit alto (valor negativo) es «pulsada».
+            i32::try_from(key).is_ok_and(|key| unsafe { GetKeyState(key) } < 0)
+        })
+    }
+
+    fn from_state(is_down: impl Fn(u32) -> bool) -> Self {
+        let modifiers = [
+            (VK_CONTROL, MOD_CONTROL),
+            (VK_MENU, MOD_ALT),
+            (VK_SHIFT, MOD_SHIFT),
+            (VK_LWIN, MOD_WIN),
+            (VK_RWIN, MOD_WIN),
+        ]
+        .into_iter()
+        .filter(|(key, _)| is_down(u32::from(key.0)))
+        .fold(0, |all, (_, modifier)| all | modifier.0);
+        let key = (0x20..=0x87)
+            .filter_map(|key| key_name(key).map(|name| (key, name)))
+            .find_map(|(key, name)| is_down(key).then_some(name));
+        Self { modifiers, key }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.modifiers == 0 && self.key.is_none()
+    }
+
+    /// Los modificadores pulsados, en orden fijo: `Ctrl+Alt`. Vacío si no hay ninguno.
+    pub fn modifiers_text(&self) -> String {
+        [
+            (MOD_CONTROL, "Ctrl"),
+            (MOD_ALT, "Alt"),
+            (MOD_SHIFT, "Shift"),
+            (MOD_WIN, "Win"),
+        ]
+        .into_iter()
+        .filter(|(modifier, _)| self.modifiers & modifier.0 != 0)
+        .map(|(_, name)| name)
+        .collect::<Vec<_>>()
+        .join("+")
+    }
+
+    /// El atajo pulsado, en el formato de [`Hotkey::parse`]; `None` si falta la tecla o un
+    /// modificador. Solo con Shift se aceptan las teclas de función: `Shift+T` impediría escribir
+    /// una T mayúscula en todas las apps.
+    pub fn shortcut(&self) -> Option<String> {
+        let key = self.key.as_ref()?;
+        let is_function_key = key.len() > 1 && key.starts_with('F');
+        let enough = if is_function_key {
+            self.modifiers != 0
+        } else {
+            self.modifiers & !MOD_SHIFT.0 != 0
+        };
+        enough.then(|| format!("{}+{key}", self.modifiers_text()))
     }
 }
 
@@ -223,6 +302,47 @@ mod tests {
     fn rejects_invalid_hotkeys() {
         for text in ["T", "Alt", "Alt+T+G", "Alt+F25", "Alt+Enter", ""] {
             assert!(Hotkey::parse(text).is_err(), "{text:?} debería fallar");
+        }
+    }
+
+    fn held(keys: &[u32]) -> HeldKeys {
+        HeldKeys::from_state(|key| keys.contains(&key))
+    }
+
+    const CTRL: u32 = VK_CONTROL.0 as u32;
+    const ALT: u32 = VK_MENU.0 as u32;
+    const SHIFT: u32 = VK_SHIFT.0 as u32;
+    const RIGHT_WIN: u32 = VK_RWIN.0 as u32;
+
+    #[test]
+    fn held_keys_become_a_shortcut() {
+        for (keys, expected) in [
+            (vec![ALT, u32::from(b'T')], "Alt+T"),
+            (vec![SHIFT, ALT, u32::from(b'1')], "Alt+Shift+1"),
+            (vec![CTRL, 0x7B], "Ctrl+F12"),
+            (vec![SHIFT, 0x87], "Shift+F24"),
+            (vec![RIGHT_WIN, 0x20], "Win+Space"),
+        ] {
+            let shortcut = held(&keys).shortcut();
+            assert_eq!(shortcut.as_deref(), Some(expected));
+            assert!(Hotkey::parse(expected).is_ok(), "{expected}");
+        }
+    }
+
+    #[test]
+    fn incomplete_combinations_are_not_shortcuts() {
+        assert!(held(&[]).is_empty());
+        assert_eq!(held(&[SHIFT, CTRL]).modifiers_text(), "Ctrl+Shift");
+        let t = u32::from(b'T');
+        // La última es Alt+Enter: Enter no es una tecla admitida.
+        for keys in [
+            vec![],
+            vec![CTRL, SHIFT],
+            vec![t],
+            vec![SHIFT, t],
+            vec![ALT, 0x0D],
+        ] {
+            assert_eq!(held(&keys).shortcut(), None, "{keys:?}");
         }
     }
 

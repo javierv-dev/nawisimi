@@ -309,8 +309,26 @@ msgstr "Delete key"
 msgid "Restaurar la plantilla por defecto"
 msgstr "Restore the default template"
 
-msgid "Funcionan en cualquier app. Escríbelos con + (por ejemplo Alt+Shift+T). Modificadores: Ctrl, Alt, Shift y Win; teclas: A–Z, 0–9, F1–F24 y Space. Vacío = sin atajo."
-msgstr "They work in any app. Write them with + (for example Alt+Shift+T). Modifiers: Ctrl, Alt, Shift and Win; keys: A–Z, 0–9, F1–F24 and Space. Empty = no shortcut."
+msgid "Funcionan en cualquier app. Haz clic en un atajo y pulsa la combinación nueva, o usa el lápiz para escribirla. Los cambios se aplican al pulsar «Guardar»."
+msgstr "They work in any app. Click a shortcut and press the new combination, or use the pencil to type it. Changes apply when you click “Save”."
+
+msgid "Pulsa la combinación…"
+msgstr "Press the combination…"
+
+msgid "Pulsar las teclas"
+msgstr "Press the keys"
+
+msgid "Escribir el atajo"
+msgstr "Type the shortcut"
+
+msgid "Quitar el atajo"
+msgstr "Remove the shortcut"
+
+msgid "Mantén Ctrl, Alt o Win y pulsa una letra, un número, F1–F24 o la barra espaciadora. Esc cancela. Si no pasa nada, Windows u otra app ya usa esa combinación."
+msgstr "Hold Ctrl, Alt or Win and press a letter, a number, F1–F24 or the space bar. Esc cancels. If nothing happens, Windows or another app already uses that combination."
+
+msgid "Escríbelo con +, por ejemplo Alt+Shift+T. Modificadores: Ctrl, Alt, Shift y Win; teclas: A–Z, 0–9, F1–F24 y Space."
+msgstr "Type it with +, for example Alt+Shift+T. Modifiers: Ctrl, Alt, Shift and Win; keys: A–Z, 0–9, F1–F24 and Space."
 
 msgid "Sin atajo"
 msgstr "No shortcut"
@@ -602,6 +620,9 @@ msgstr "Couldn't delete: {}"
 
 msgid "Revisa los atajos marcados."
 msgstr "Check the marked shortcuts."
+
+msgid "Falta guardar los cambios."
+msgstr "Changes not saved yet."
 
 msgid "Valores por defecto puestos; falta guardar."
 msgstr "Default values set; not saved yet."

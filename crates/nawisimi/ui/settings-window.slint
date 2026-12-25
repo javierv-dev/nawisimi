@@ -87,6 +87,135 @@ component NavItem inherits ButtonSurface {
     }
 }
 
+// Un atajo: se elige pulsando las teclas o, con el lápiz, escribiéndolo.
+component ShortcutEditor inherits VerticalLayout {
+    in property <ShortcutRow> shortcut;
+    in property <bool> recording;
+    // Modificadores pulsados mientras se graba.
+    in property <string> held-keys;
+    callback record();
+    callback key-changed(bool);
+    callback stop();
+    callback edited(string);
+    private property <bool> typing;
+    spacing: 4px;
+
+    FieldLabel { text: root.shortcut.label; }
+    HorizontalLayout {
+        spacing: 6px;
+        if !root.typing: Rectangle {
+            horizontal-stretch: 1;
+            height: 32px;
+            border-radius: 6px;
+            border-width: root.recording || recorder.has-focus ? 2px : 1px;
+            border-color: root.recording || recorder.has-focus ? Theme.accent : Theme.border;
+            background: root.recording ? Theme.accent-soft : touch.has-hover ? Theme.card-hover : Theme.card;
+            accessible-role: button;
+            accessible-label: root.shortcut.label;
+            accessible-description: value.text;
+            accessible-action-default => { recorder.toggle(); }
+
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { recorder.toggle(); }
+            }
+            recorder := FocusScope {
+                focus-on-click: false;
+                function toggle() {
+                    if (root.recording) {
+                        root.stop();
+                    } else {
+                        // Primero el foco: si otro atajo se estaba grabando, al perderlo se detiene.
+                        self.focus();
+                        root.record();
+                    }
+                }
+                focus-lost => { root.stop(); }
+                key-pressed(event) => {
+                    // Tab sigue moviendo el foco.
+                    if (event.text == Key.Tab || event.text == Key.Backtab) {
+                        return reject;
+                    }
+                    if (root.recording) {
+                        if (event.text == Key.Escape) {
+                            root.stop();
+                        } else {
+                            root.key-changed(true);
+                        }
+                        return accept;
+                    }
+                    if (event.text == Key.Return || event.text == Key.Space) {
+                        if (!event.repeat && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                            self.toggle();
+                        }
+                        return accept;
+                    }
+                    reject
+                }
+                key-released(event) => {
+                    root.key-changed(false);
+                    accept
+                }
+            }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                value := Text {
+                    text: root.recording ? (root.held-keys != "" ? root.held-keys + "+…" : @tr("Pulsa la combinación…"))
+                        : root.shortcut.text != "" ? root.shortcut.text : @tr("Sin atajo");
+                    font-size: 13px;
+                    color: root.recording ? Theme.accent : root.shortcut.text != "" ? Theme.text : Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        if root.typing: LineEdit {
+            horizontal-stretch: 1;
+            height: 32px;
+            // Escribir rompe el enlace con `shortcut.text`; así los cambios de afuera («Restablecer») llegan.
+            private property <string> saved: root.shortcut.text;
+            changed saved => { self.text = self.saved; }
+            text: root.shortcut.text;
+            placeholder-text: @tr("Sin atajo");
+            accessible-label: root.shortcut.label;
+            init => { self.focus(); }
+            edited(value) => { root.edited(value); }
+        }
+        IconButton {
+            glyph: root.typing ? "\u{E765}" : "\u{E70F}";
+            tooltip: root.typing ? @tr("Pulsar las teclas") : @tr("Escribir el atajo");
+            accessible-description: root.shortcut.label;
+            size: 32px;
+            clicked => {
+                root.stop();
+                root.typing = !root.typing;
+            }
+        }
+        IconButton {
+            glyph: Icons.close;
+            tooltip: @tr("Quitar el atajo");
+            accessible-description: root.shortcut.label;
+            size: 32px;
+            enabled: root.shortcut.text != "";
+            clicked => {
+                root.stop();
+                root.edited("");
+            }
+        }
+    }
+    if root.recording: Hint {
+        text: @tr("Mantén Ctrl, Alt o Win y pulsa una letra, un número, F1–F24 o la barra espaciadora. Esc cancela. Si no pasa nada, Windows u otra app ya usa esa combinación.");
+    }
+    if root.typing: Hint {
+        text: @tr("Escríbelo con +, por ejemplo Alt+Shift+T. Modificadores: Ctrl, Alt, Shift y Win; teclas: A–Z, 0–9, F1–F24 y Space.");
+    }
+    if root.shortcut.error != "": Message {
+        text: root.shortcut.error;
+        is-error: true;
+    }
+}
+
 enum ServiceFocus { activation, move-up, move-down }
 
 component ServiceListItem inherits Rectangle {
@@ -252,6 +381,15 @@ export component SettingsWindow inherits Window {
     in property <[ShortcutRow]> shortcuts;
     in property <string> shortcuts-message;
     in property <bool> shortcuts-message-is-error;
+    // Atajo que se está grabando; -1 si ninguno.
+    in property <int> recording-index: -1;
+    in property <string> held-keys;
+    callback record-shortcut(int);
+    // Se pulsó (`true`) o se soltó una tecla en el campo de un atajo.
+    callback shortcut-key-changed(bool);
+    callback stop-recording();
+    // Al cambiar de sección el campo desaparece sin avisar que perdió el foco.
+    changed section => { root.stop-recording(); }
     callback shortcut-edited(int, string);
     callback save-shortcuts();
     callback reset-shortcuts();
@@ -581,22 +719,15 @@ export component SettingsWindow inherits Window {
                 spacing: 14px;
                 alignment: start;
                 SectionTitle { text: @tr("Atajos"); }
-                Hint { text: @tr("Funcionan en cualquier app. Escríbelos con + (por ejemplo Alt+Shift+T). Modificadores: Ctrl, Alt, Shift y Win; teclas: A–Z, 0–9, F1–F24 y Space. Vacío = sin atajo."); }
-                for row[index] in root.shortcuts: VerticalLayout {
-                    spacing: 4px;
-                    FieldLabel { text: row.label; }
-                    LineEdit {
-                        text: row.text;
-                        placeholder-text: @tr("Sin atajo");
-                        accessible-label: row.label;
-                        edited(value) => { root.shortcut-edited(index, value); }
-                    }
-                    if row.error != "": Text {
-                        text: row.error;
-                        font-size: 12px;
-                        color: Theme.error;
-                        wrap: word-wrap;
-                    }
+                Hint { text: @tr("Funcionan en cualquier app. Haz clic en un atajo y pulsa la combinación nueva, o usa el lápiz para escribirla. Los cambios se aplican al pulsar «Guardar»."); }
+                for row[index] in root.shortcuts: ShortcutEditor {
+                    shortcut: row;
+                    recording: root.recording-index == index;
+                    held-keys: root.held-keys;
+                    record => { root.record-shortcut(index); }
+                    key-changed(pressed) => { root.shortcut-key-changed(pressed); }
+                    stop => { root.stop-recording(); }
+                    edited(value) => { root.shortcut-edited(index, value); }
                 }
                 if root.shortcuts-message != "": Message {
                     text: root.shortcuts-message;
