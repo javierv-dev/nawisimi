@@ -3224,7 +3224,7 @@ checksum = "308d96db8debc727c3fd9744aac51751243420e46edf401010908da7f8d5e57c"
 
 [[package]]
 name = "nawisimi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3249,7 +3249,7 @@ dependencies = [
 
 [[package]]
 name = "nawisimi-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "serde",
@@ -3262,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "nawisimi-ocr-paddle"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "image",
@@ -3280,7 +3280,7 @@ version = "0.1.0"
 
 [[package]]
 name = "nawisimi-platform-windows"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "nawisimi-core",
@@ -3291,7 +3291,7 @@ dependencies = [
 
 [[package]]
 name = "nawisimi-providers"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -3305,7 +3305,7 @@ dependencies = [
 
 [[package]]
 name = "nawisimi-providers-unofficial"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -3321,7 +3321,7 @@ dependencies = [
 
 [[package]]
 name = "nawisimi-storage"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "directories",
  "keyring",
