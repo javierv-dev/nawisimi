@@ -10,6 +10,7 @@ pub mod locale;
 pub mod ocr;
 pub mod popup;
 pub mod selection;
+pub mod shell_icons;
 pub mod single_instance;
 pub mod speech;
 pub mod theme;

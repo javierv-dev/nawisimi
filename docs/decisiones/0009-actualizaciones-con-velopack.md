@@ -11,12 +11,12 @@ La 1.0 se distribuye como un instalador de Windows y debe actualizarse sola, sin
 - **Velopack** (crate `velopack` 1.2.161 y herramienta `vpk` de la misma versión) para instalar y actualizar. Solo lo conoce el binario `nawisimi` (`src/updates.rs`): es distribución, no dominio, así que no entra en `nawisimi-core` ni en los adaptadores.
 - **Fuente de versiones: GitHub Releases** del repositorio (`repository` de `Cargo.toml`), sin prerelease y sin token: los repositorios públicos no lo piden (límite de 60 consultas por hora por IP; nawisimi consulta una vez al arrancar).
 - **Comportamiento «avisar y aplicar al salir»:**
-  1. Al arrancar, si el ajuste «Buscar actualizaciones automáticamente» está activo (lo está por defecto) y la app está instalada con Velopack, un hilo de fondo busca una versión nueva y la descarga.
+  1. Al arrancar, si el ajuste «Actualizar automáticamente» está activo (lo está por defecto) y la app está instalada con Velopack, un hilo de fondo busca una versión nueva y la descarga.
   2. Al terminar la descarga, Configuración › Acerca de muestra «La versión X se instalará al cerrar nawisimi.» No hay notificaciones del sistema ni diálogos.
   3. Al cerrar nawisimi (bandeja › Salir), `UpdateManager::wait_exit_then_apply_updates(…, restart = false)` lanza el actualizador de Velopack, que espera a que el proceso termine, instala y no reinicia la app. Salir nunca se bloquea ni falla por esto: si el actualizador no arranca, solo queda un aviso en el log.
 - **Si no hay instalación de Velopack** (por ejemplo con `cargo run`) no se hace nada y solo se deja una línea de depuración.
 - **Errores** de red o de Velopack: únicamente un `warn` en el log. Nunca molestan al usuario.
-- **Ícono:** `vpk pack --icon crates/nawisimi/assets/nawisimi.ico` lo pone en el instalador y en los accesos directos; el mismo `.ico` se incrusta en `nawisimi.exe` con `winresource` desde `build.rs`.
+- **Ícono:** `vpk pack --icon crates/nawisimi/assets/nawisimi.ico` lo pone en el instalador y en los accesos directos; el mismo `.ico` se incrusta en `nawisimi.exe` con `winresource` desde `build.rs`. Windows guarda el ícono en caché por ruta y la ruta no cambia al actualizar, así que la versión nueva avisa al Explorador para que lo vuelva a leer (`shell_icons::refresh`).
 - **Versión:** la de `[workspace.package]` en `Cargo.toml`. El flujo de publicación (`.github/workflows/release.yml`) corre al subir un tag `vX.Y.Z`, falla si el tag y `Cargo.toml` no coinciden, compila en release y publica con `vpk`.
 - **Deltas:** el flujo baja el release anterior (`vpk download github`) para que `vpk pack` genere paquetes delta y las actualizaciones pesen poco. Si no hay releases previos, sigue sin ellos.
 

@@ -129,6 +129,7 @@ nawisimi/
     │       ├── clipboard.rs
     │       ├── autostart.rs         # arranque con Windows (decisión 0013)
     │       ├── locale.rs            # idioma de la interfaz de Windows
+    │       ├── shell_icons.rs       # refresca los íconos del Explorador tras actualizar
     │       ├── single_instance.rs
     │       ├── ocr.rs               # Windows.Media.Ocr como OcrProvider
     │       ├── speech.rs            # SpeechSynthesizer como TtsProvider

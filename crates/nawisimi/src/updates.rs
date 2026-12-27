@@ -10,7 +10,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
-use nawisimi_platform_windows::autostart;
+use nawisimi_platform_windows::{autostart, shell_icons};
 use nawisimi_storage::AppConfig;
 use velopack::sources::GithubSource;
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp, VelopackAsset};
@@ -34,6 +34,9 @@ static DOWNLOADED: Mutex<Option<Downloaded>> = Mutex::new(None);
 /// instalación de Velopack (por ejemplo con `cargo run`) no hace nada.
 pub fn init() {
     VelopackApp::build()
+        // Lo ejecuta la versión nueva, ya instalada. Sin esto, el acceso directo del escritorio puede
+        // seguir con el ícono de la versión anterior.
+        .on_after_update_fast_callback(|_| shell_icons::refresh())
         // Sin esto, Windows seguiría buscando en cada arranque un ejecutable que ya no existe. El
         // error se ignora: aún no hay log y no debe detener la desinstalación.
         .on_before_uninstall_fast_callback(|_| {
