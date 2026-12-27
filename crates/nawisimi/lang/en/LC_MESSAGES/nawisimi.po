@@ -234,6 +234,9 @@ msgstr "Interface size"
 msgid "Agranda o achica el texto, los controles y las ventanas, sobre la escala de Windows de cada monitor. Se aplica al guardar."
 msgstr "Makes the text, controls and windows larger or smaller, on top of the Windows scale of each monitor. Applied when you save."
 
+msgid "Más información: {}"
+msgstr "More information: {}"
+
 msgid "Voz para leer en voz alta"
 msgstr "Voice for reading aloud"
 
@@ -258,14 +261,14 @@ msgstr "Proxy"
 msgid "Vacío = sin proxy. Formatos: http://, https:// o socks5://. Se usa en todos los servicios de traducción; sin usuario ni clave."
 msgstr "Empty = no proxy. Formats: http://, https:// or socks5://. Used for all translation services; no username or password."
 
-msgid "Abrir nawisimi al iniciar Windows"
-msgstr "Open nawisimi when Windows starts"
+msgid "Iniciar con Windows"
+msgstr "Start with Windows"
 
 msgid "Se abre en la bandeja, sin mostrar la ventana, y los atajos quedan listos."
 msgstr "It opens in the tray, without showing the window, and the shortcuts are ready."
 
-msgid "Buscar actualizaciones automáticamente"
-msgstr "Check for updates automatically"
+msgid "Actualizar automáticamente"
+msgstr "Update automatically"
 
 msgid "Se busca al abrir nawisimi. La versión nueva se descarga en segundo plano y se instala al cerrar nawisimi."
 msgstr "Checked when nawisimi starts. The new version is downloaded in the background and installed when you close nawisimi."

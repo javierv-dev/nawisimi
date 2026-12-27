@@ -56,6 +56,92 @@ component Hint inherits Text {
     wrap: word-wrap;
 }
 
+// Contenido del globo de `InfoButton`.
+component InfoBubble inherits Rectangle {
+    in property <string> text;
+    width: 300px;
+    height: bubble.preferred-height;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 6px;
+    bubble := VerticalLayout {
+        padding: 10px;
+        Text {
+            text: root.text;
+            font-size: 12px;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// Ícono «i» con la explicación de una opción: aparece al pasar el mouse y también con clic o Enter,
+// para que se pueda leer sin mouse.
+component InfoButton inherits IconButton {
+    // Nombre de la opción que explica.
+    in property <string> subject;
+    in property <string> text;
+    glyph: "\u{E946}";
+    size: 20px;
+    tooltip: @tr("Más información: {}", root.subject);
+    accessible-description: root.text;
+    clicked => { popup.show(); }
+
+    popup := PopupWindow {
+        y: root.height + 4px;
+        width: 300px;
+        height: content.height;
+        content := InfoBubble { text: root.text; }
+    }
+    // `Tooltip` ya dibuja el marco y toma su tamaño del contenido solo si este es un layout.
+    if !popup.is-open: Tooltip {
+        VerticalLayout {
+            padding: 10px;
+            Text {
+                width: 280px;
+                text: root.text;
+                font-size: 12px;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Una opción de «General»: nombre, explicación opcional en el ícono y el control debajo.
+component SettingCell inherits VerticalLayout {
+    in property <string> label;
+    in property <string> info;
+    spacing: 4px;
+    alignment: start;
+    HorizontalLayout {
+        height: 20px;
+        spacing: 4px;
+        alignment: start;
+        FieldLabel { text: root.label; vertical-alignment: center; }
+        if root.info != "": InfoButton { subject: root.label; text: root.info; }
+    }
+    @children
+}
+
+// Interruptor con su explicación en el ícono.
+component SwitchCell inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> info;
+    in-out property <bool> checked;
+    spacing: 4px;
+    alignment: start;
+    Switch {
+        text: root.label;
+        checked <=> root.checked;
+    }
+    VerticalLayout {
+        alignment: center;
+        InfoButton { subject: root.label; text: root.info; }
+    }
+}
+
 // Mensaje bajo un formulario: de error en rojo, el resto en gris.
 component Message inherits Text {
     in property <bool> is-error;
@@ -439,128 +525,154 @@ export component SettingsWindow inherits Window {
         }
         Rectangle { width: 1px; background: Theme.border; }
 
-        // General
-        if root.section == 0: ScrollView {
+        // General: dos columnas para que todas las opciones se vean sin desplazarse. «Guardar» queda
+        // fijo abajo; el desplazamiento solo aparece si la ventana es muy baja.
+        if root.section == 0: VerticalLayout {
             horizontal-stretch: 1;
-            content-height: general.preferred-height;
-            general := VerticalLayout {
-                padding: 24px;
-                spacing: 14px;
-                alignment: start;
-                SectionTitle { text: @tr("General"); }
-
-                VerticalLayout {
-                    spacing: 4px;
-                    FieldLabel { text: @tr("Idioma de destino"); }
-                    ComboBox {
-                        model: root.language-names;
-                        current-index <=> root.target-index;
-                        accessible-label: @tr("Idioma de destino");
-                    }
-                    Hint { text: @tr("Idioma al que se traduce por defecto."); }
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    FieldLabel { text: @tr("Idioma alternativo"); }
-                    ComboBox {
-                        model: root.language-names;
-                        current-index <=> root.alternate-index;
-                        accessible-label: @tr("Idioma alternativo");
-                    }
-                    Hint { text: @tr("Se usa cuando el texto ya está en el idioma de destino."); }
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    FieldLabel { text: @tr("Idioma de la interfaz"); }
-                    ComboBox {
-                        // «Español» y «English» son los nombres propios de los idiomas: se ven
-                        // igual en cualquier idioma de la interfaz, por eso no llevan @tr.
-                        model: [@tr("Según Windows"), "Español", "English"];
-                        current-index <=> root.ui-language-index;
-                        accessible-label: @tr("Idioma de la interfaz");
-                    }
-                    Hint { text: @tr("«Según Windows» usa el español si Windows está en español y, si no, el inglés."); }
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    FieldLabel { text: @tr("Tema"); }
-                    ComboBox {
-                        model: root.theme-names;
-                        current-index <=> root.theme-index;
-                        accessible-label: @tr("Tema");
-                    }
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    FieldLabel { text: @tr("Tamaño de la interfaz"); }
-                    ComboBox {
-                        // Son porcentajes: se ven igual en cualquier idioma, por eso no llevan @tr.
-                        model: ["100 %", "115 %", "125 %", "150 %"];
-                        current-index <=> root.ui-scale-index;
-                        accessible-label: @tr("Tamaño de la interfaz");
-                    }
-                    Hint { text: @tr("Agranda o achica el texto, los controles y las ventanas, sobre la escala de Windows de cada monitor. Se aplica al guardar."); }
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    FieldLabel { text: @tr("Voz para leer en voz alta"); }
-                    ComboBox {
-                        model: root.voice-names;
-                        current-index <=> root.voice-index;
-                        accessible-label: @tr("Voz para leer en voz alta");
-                    }
-                    Hint { text: @tr("Si la voz elegida falla, se usa la de Windows."); }
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    FieldLabel { text: @tr("Motor de OCR"); }
-                    ComboBox {
-                        model: [@tr("Windows (rápido)"), @tr("PaddleOCR (más preciso)")];
-                        current-index <=> root.ocr-engine-index;
-                        accessible-label: @tr("Motor de OCR");
-                    }
-                    Hint { text: @tr("PaddleOCR reconoce mejor el texto de la pantalla, pero es más lento y usa más memoria mientras trabaja; la libera sola unos segundos después. Solo lee alfabeto latino. Si no está disponible o falla, se usa el OCR de Windows."); }
-                    if root.ocr-engine-index == 1 && root.ocr-engine-note != "": Message {
-                        text: root.ocr-engine-note;
-                        is-error: true;
-                    }
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    FieldLabel { text: @tr("Proxy"); }
-                    LineEdit {
-                        text <=> root.proxy-text;
-                        placeholder-text: "http://127.0.0.1:8080";
-                        accessible-label: @tr("Proxy");
-                    }
-                    Hint { text: @tr("Vacío = sin proxy. Formatos: http://, https:// o socks5://. Se usa en todos los servicios de traducción; sin usuario ni clave."); }
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    Switch {
-                        text: @tr("Abrir nawisimi al iniciar Windows");
-                        checked <=> root.start-with-windows;
-                    }
-                    Hint { text: @tr("Se abre en la bandeja, sin mostrar la ventana, y los atajos quedan listos."); }
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    Switch {
-                        text: @tr("Buscar actualizaciones automáticamente");
-                        checked <=> root.check-updates;
-                    }
-                    Hint { text: @tr("Se busca al abrir nawisimi. La versión nueva se descarga en segundo plano y se instala al cerrar nawisimi."); }
-                }
-                if root.general-message != "": Message {
-                    text: root.general-message;
-                    is-error: root.general-message-is-error;
-                }
-                HorizontalLayout {
+            general-scroll := ScrollView {
+                vertical-stretch: 1;
+                content-height: general.preferred-height;
+                general := VerticalLayout {
+                    private property <length> gap: 20px;
+                    // Ancho explícito: si no, cada fila repartiría el espacio según su contenido.
+                    private property <length> column: (general-scroll.visible-width - 2 * 24px - self.gap) / 2;
+                    padding: 24px;
+                    spacing: 16px;
                     alignment: start;
+                    SectionTitle { text: @tr("General"); }
+                    HorizontalLayout {
+                        spacing: general.gap;
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Idioma de destino");
+                            info: @tr("Idioma al que se traduce por defecto.");
+                            ComboBox {
+                                model: root.language-names;
+                                current-index <=> root.target-index;
+                                accessible-label: @tr("Idioma de destino");
+                            }
+                        }
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Idioma alternativo");
+                            info: @tr("Se usa cuando el texto ya está en el idioma de destino.");
+                            ComboBox {
+                                model: root.language-names;
+                                current-index <=> root.alternate-index;
+                                accessible-label: @tr("Idioma alternativo");
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: general.gap;
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Idioma de la interfaz");
+                            info: @tr("«Según Windows» usa el español si Windows está en español y, si no, el inglés.");
+                            // «Español» y «English» son los nombres propios de los idiomas: se ven
+                            // igual en cualquier idioma de la interfaz, por eso no llevan @tr.
+                            ComboBox {
+                                model: [@tr("Según Windows"), "Español", "English"];
+                                current-index <=> root.ui-language-index;
+                                accessible-label: @tr("Idioma de la interfaz");
+                            }
+                        }
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Tema");
+                            ComboBox {
+                                model: root.theme-names;
+                                current-index <=> root.theme-index;
+                                accessible-label: @tr("Tema");
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: general.gap;
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Tamaño de la interfaz");
+                            info: @tr("Agranda o achica el texto, los controles y las ventanas, sobre la escala de Windows de cada monitor. Se aplica al guardar.");
+                            // Son porcentajes: se ven igual en cualquier idioma, por eso no llevan @tr.
+                            ComboBox {
+                                model: ["100 %", "115 %", "125 %", "150 %"];
+                                current-index <=> root.ui-scale-index;
+                                accessible-label: @tr("Tamaño de la interfaz");
+                            }
+                        }
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Voz para leer en voz alta");
+                            info: @tr("Si la voz elegida falla, se usa la de Windows.");
+                            ComboBox {
+                                model: root.voice-names;
+                                current-index <=> root.voice-index;
+                                accessible-label: @tr("Voz para leer en voz alta");
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: general.gap;
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Motor de OCR");
+                            info: @tr("PaddleOCR reconoce mejor el texto de la pantalla, pero es más lento y usa más memoria mientras trabaja; la libera sola unos segundos después. Solo lee alfabeto latino. Si no está disponible o falla, se usa el OCR de Windows.");
+                            ComboBox {
+                                model: [@tr("Windows (rápido)"), @tr("PaddleOCR (más preciso)")];
+                                current-index <=> root.ocr-engine-index;
+                                accessible-label: @tr("Motor de OCR");
+                            }
+                            if root.ocr-engine-index == 1 && root.ocr-engine-note != "": Message {
+                                text: root.ocr-engine-note;
+                                is-error: true;
+                            }
+                        }
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Proxy");
+                            info: @tr("Vacío = sin proxy. Formatos: http://, https:// o socks5://. Se usa en todos los servicios de traducción; sin usuario ni clave.");
+                            LineEdit {
+                                text <=> root.proxy-text;
+                                placeholder-text: "http://127.0.0.1:8080";
+                                accessible-label: @tr("Proxy");
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: general.gap;
+                        SwitchCell {
+                            width: general.column;
+                            label: @tr("Iniciar con Windows");
+                            info: @tr("Se abre en la bandeja, sin mostrar la ventana, y los atajos quedan listos.");
+                            checked <=> root.start-with-windows;
+                        }
+                        SwitchCell {
+                            width: general.column;
+                            label: @tr("Actualizar automáticamente");
+                            info: @tr("Se busca al abrir nawisimi. La versión nueva se descarga en segundo plano y se instala al cerrar nawisimi.");
+                            checked <=> root.check-updates;
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
                     PrimaryButton {
                         text: @tr("Guardar");
                         clicked => { root.save-general(); }
                     }
+                }
+                Message {
+                    horizontal-stretch: 1;
+                    text: root.general-message;
+                    is-error: root.general-message-is-error;
+                    vertical-alignment: center;
                 }
             }
         }
