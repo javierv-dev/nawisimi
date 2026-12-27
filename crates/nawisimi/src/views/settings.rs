@@ -1,8 +1,8 @@
 //! Ventana de configuración: General, Servicios y Atajos.
 //!
 //! Cada sección se guarda por separado con su botón «Guardar». Las excepciones son las acciones de
-//! la lista de servicios (activar, desactivar y ordenar), que se aplican al instante porque no
-//! tienen nada que validar. Las ediciones sin guardar se pierden al cerrar la ventana.
+//! cada servicio (activar, desactivar y ordenar), que se aplican al instante porque no tienen nada
+//! que validar. Las ediciones sin guardar se pierden al cerrar la ventana.
 //!
 //! Las API keys nunca se muestran: el campo de un secreto queda vacío y solo indica si ya hay una
 //! guardada. Ningún mensaje ni registro incluye valores del formulario.
@@ -460,7 +460,6 @@ struct FieldState {
 
 struct FormState {
     provider_id: String,
-    title: String,
     note: String,
     schema: SettingsSchema,
     fields: Vec<FieldState>,
@@ -470,7 +469,6 @@ impl FormState {
     /// `values` trae los valores guardados con los defectos del esquema aplicados.
     fn new(
         provider_id: &str,
-        title: &str,
         note: String,
         schema: SettingsSchema,
         values: &SettingsValues,
@@ -517,7 +515,6 @@ impl FormState {
             .collect();
         Self {
             provider_id: provider_id.to_owned(),
-            title: title.to_owned(),
             note,
             schema,
             fields,
@@ -844,11 +841,11 @@ impl SettingsView {
         });
         ui.on_toggle_service({
             let weak = weak.clone();
-            move |index, on| with_view(&weak, |view| view.toggle_service(index, on))
+            move |on| with_view(&weak, |view| view.toggle_service(on))
         });
         ui.on_move_service({
             let weak = weak.clone();
-            move |index, delta| with_view(&weak, |view| view.move_service(index, delta))
+            move |delta| with_view(&weak, |view| view.move_service(delta))
         });
         ui.on_field_edited({
             let weak = weak.clone();
@@ -924,12 +921,16 @@ impl SettingsView {
         let visible = self.ui.window().is_visible();
         if !visible {
             self.ui.set_section(0);
+            self.ui.set_services_expanded(false);
             self.state.borrow_mut().selected = None;
             self.refresh_all();
         }
         if let Some(provider_id) = provider_id {
-            self.ui.set_section(1);
-            self.select_provider(provider_id);
+            self.ui.set_services_expanded(true);
+            // Sin un servicio elegido no hay página que mostrar.
+            if self.select_provider(provider_id) {
+                self.ui.set_section(1);
+            }
         }
         if let Err(error) = super::show_and_focus(&self.ui) {
             tracing::error!("no se pudo mostrar la configuración: {error}");
@@ -1119,6 +1120,9 @@ impl SettingsView {
                 can_move_up: position > 0,
                 can_move_down: position + 1 < ordered.len(),
             };
+            if row.selected {
+                self.ui.set_selected_service(row.clone());
+            }
             match self.services.row_data(position) {
                 Some(previous) if previous != row => self.services.set_row_data(position, row),
                 None => self.services.push(row),
@@ -1133,6 +1137,10 @@ impl SettingsView {
             .map(|row| row.id)
     }
 
+    fn selected_id(&self) -> Option<String> {
+        self.state.borrow().selected.clone()
+    }
+
     fn select_row(&self, index: i32) {
         let Some(id) = self.row_id(index) else { return };
         let already_selected = self.state.borrow().selected.as_deref() == Some(id.as_str());
@@ -1141,18 +1149,20 @@ impl SettingsView {
         }
     }
 
-    /// Elige un servicio y arma su formulario. Un id que no es de traducción se ignora.
-    fn select_provider(&self, provider_id: &str) {
+    /// Elige un servicio y arma su formulario. Un id que no es de traducción se ignora y devuelve
+    /// `false`.
+    fn select_provider(&self, provider_id: &str) -> bool {
         {
             let mut state = self.state.borrow_mut();
             if !state.translators.iter().any(|d| d.id == provider_id) {
-                return;
+                return false;
             }
             state.selected = Some(provider_id.to_owned());
             state.form_message = None;
         }
         self.reload_form();
         self.refresh_services();
+        true
     }
 
     /// Vuelve a armar el formulario del servicio elegido con lo guardado.
@@ -1183,13 +1193,7 @@ impl SettingsView {
                 SettingsValues::with_defaults(&schema, [])
             }
         };
-        let form = FormState::new(
-            descriptor.id,
-            descriptor.display_name,
-            service_note(descriptor.id),
-            schema,
-            &values,
-        );
+        let form = FormState::new(descriptor.id, service_note(descriptor.id), schema, &values);
         let mut state = self.state.borrow_mut();
         state.form = Some(form);
         if message.is_some() {
@@ -1204,15 +1208,11 @@ impl SettingsView {
         let state = self.state.borrow();
         match &state.form {
             Some(form) => {
-                self.ui.set_has_selected_service(true);
-                self.ui.set_service_title(form.title.as_str().into());
                 self.ui.set_service_note(form.note.as_str().into());
                 self.ui
                     .set_fields(ModelRc::new(VecModel::from(form.rows())));
             }
             None => {
-                self.ui.set_has_selected_service(false);
-                self.ui.set_service_title("".into());
                 self.ui.set_service_note("".into());
                 self.ui
                     .set_fields(ModelRc::new(VecModel::from(Vec::<FormFieldRow>::new())));
@@ -1244,8 +1244,8 @@ impl SettingsView {
         state.translators.iter().map(|d| d.id).collect()
     }
 
-    fn toggle_service(&self, index: i32, on: bool) {
-        let Some(id) = self.row_id(index) else { return };
+    fn toggle_service(&self, on: bool) {
+        let Some(id) = self.selected_id() else { return };
         let all = self.service_ids();
         let result = app::core().update_config(|config| {
             set_enabled(config, id.as_str(), on, &all);
@@ -1260,8 +1260,8 @@ impl SettingsView {
         self.refresh_services();
     }
 
-    fn move_service(&self, index: i32, delta: i32) {
-        let Some(id) = self.row_id(index) else { return };
+    fn move_service(&self, delta: i32) {
+        let Some(id) = self.selected_id() else { return };
         let all = self.service_ids();
         let mut moved = false;
         let result = app::core().update_config(|config| {
@@ -1924,7 +1924,7 @@ mod tests {
 
     fn form(saved: impl IntoIterator<Item = (String, SettingValue)>) -> FormState {
         let values = SettingsValues::with_defaults(&schema(), saved);
-        FormState::new("demo", "Demo", String::new(), schema(), &values)
+        FormState::new("demo", String::new(), schema(), &values)
     }
 
     fn set_text(form: &mut FormState, key: &str, value: &str) {

@@ -1,7 +1,7 @@
 import { ComboBox, LineEdit, Switch, ScrollView, Palette, TextEdit } from "std-widgets.slint";
 import { Theme, Icons, Glyph, ButtonSurface, IconButton, PrimaryButton, SecondaryButton } from "theme.slint";
 
-// Una fila de la lista de servicios de traducción.
+// Un servicio de traducción: un subítem de «Servicios» en la barra lateral.
 export struct ServiceRow {
     id: string,
     name: string,
@@ -154,13 +154,19 @@ component NavItem inherits ButtonSurface {
     in property <string> text;
     in property <string> glyph;
     in property <bool> selected;
+    // Con subítems: muestra la flecha que indica si están a la vista.
+    in property <bool> expandable;
+    in property <bool> expanded;
     height: 34px;
     border-radius: 8px;
     background: selected ? Theme.accent-soft : self.has-hover ? Theme.subtle : transparent;
     accessible-label: text;
     accessible-description: selected ? @tr("Seleccionado") : "";
+    accessible-expandable: root.expandable;
+    accessible-expanded: root.expanded;
     HorizontalLayout {
         padding-left: 10px;
+        padding-right: 10px;
         spacing: 10px;
         Glyph { text: root.glyph; color: root.selected ? Theme.accent : Theme.muted; width: 18px; }
         Text {
@@ -169,6 +175,48 @@ component NavItem inherits ButtonSurface {
             font-weight: root.selected ? 600 : 400;
             color: root.selected ? Theme.accent : Theme.text;
             vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.expandable: Glyph {
+            text: root.expanded ? Icons.up : Icons.down;
+            font-size: 10px;
+            color: Theme.muted;
+        }
+    }
+}
+
+// Subítem de «Servicios». El punto indica que está activo; en rojo, que le falta configuración.
+component ServiceNavItem inherits ButtonSurface {
+    in property <ServiceRow> item;
+    in property <bool> selected;
+    height: 30px;
+    border-radius: 8px;
+    background: selected ? Theme.accent-soft : self.has-hover ? Theme.subtle : transparent;
+    accessible-label: @tr("Configurar {}", root.item.name);
+    accessible-description: root.item.needs-setup ? @tr("Falta configurarlo")
+        : root.item.enabled ? @tr("Activo") : @tr("Inactivo");
+    accessible-item-selected: root.selected;
+    HorizontalLayout {
+        padding-left: 28px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text {
+            text: root.item.name;
+            font-size: 12px;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.accent : root.item.enabled ? Theme.text : Theme.muted;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: root.item.needs-setup ? Theme.error : root.item.enabled ? Theme.accent : transparent;
+            }
         }
     }
 }
@@ -302,98 +350,54 @@ component ShortcutEditor inherits VerticalLayout {
     }
 }
 
-enum ServiceFocus { activation, move-up, move-down }
-
-component ServiceListItem inherits Rectangle {
+// Activar y ordenar el servicio que se está configurando. Se aplica al instante.
+component ServiceControls inherits HorizontalLayout {
     in property <ServiceRow> item;
-    in property <int> focus-request;
-    in property <ServiceFocus> focus-action;
-    callback selected();
     callback toggled(bool);
     callback moved(int);
-    private property <bool> can-reorder: root.item.can-move-up || root.item.can-move-down;
-    height: root.item.needs-setup ? 58px : 48px;
+    spacing: 6px;
 
     changed item => { activation.checked = root.item.enabled; }
-    // La lista cambia de orden; el foco sigue al servicio, no al índice de la fila anterior.
-    changed focus-request => {
-        if (root.focus-request > 0) {
-            if (root.focus-action == ServiceFocus.activation) { activation.focus(); }
-            else if (root.focus-action == ServiceFocus.move-up && up.enabled) { up.focus-control(); }
-            else if (root.focus-action == ServiceFocus.move-down && down.enabled) { down.focus-control(); }
-            else { configure.focus-control(); }
+
+    activation := Switch {
+        text: @tr("Mostrar en la ventana principal");
+        checked: root.item.enabled;
+        toggled => {
+            root.toggled(self.checked);
+            // Si no se pudo guardar, vuelve a lo que había.
+            self.checked = root.item.enabled;
         }
     }
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 4px;
-        spacing: 6px;
-        activation := Switch {
-            checked: root.item.enabled;
-            accessible-label: @tr("Activar o desactivar {}", root.item.name);
-            toggled => {
-                root.toggled(self.checked);
-                self.checked = root.item.enabled;
+    Rectangle { horizontal-stretch: 1; }
+    FieldLabel { text: @tr("Orden"); vertical-alignment: center; }
+    VerticalLayout {
+        alignment: center;
+        up := IconButton {
+            glyph: Icons.up;
+            tooltip: @tr("Subir");
+            accessible-description: root.item.name;
+            size: 26px;
+            enabled: root.item.can-move-up;
+            clicked => {
+                // Al llegar al extremo el botón se desactiva: el foco del teclado pasa al otro.
+                let focused = self.has-focus;
+                root.moved(-1);
+                if (focused && !root.item.can-move-up) { down.focus-control(); }
             }
         }
-        configure := ButtonSurface {
-            horizontal-stretch: 1;
-            border-radius: 8px;
-            background: root.item.selected ? Theme.accent-soft : self.has-hover ? Theme.subtle : transparent;
-            accessible-label: @tr("Configurar {}", root.item.name);
-            accessible-description: root.item.selected ? @tr("Seleccionado") : "";
-            clicked => { root.selected(); }
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 6px;
-                spacing: 4px;
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    Text {
-                        text: root.item.name;
-                        font-size: 13px;
-                        font-weight: 600;
-                        color: root.item.selected ? Theme.accent : Theme.text;
-                        wrap: word-wrap;
-                    }
-                    if root.item.needs-setup: Text {
-                        text: @tr("Falta configurarlo");
-                        font-size: 12px;
-                        color: Theme.error;
-                        overflow: elide;
-                    }
-                }
-                Glyph {
-                    text: "\u{E76C}"; // Indicador de que el nombre abre el formulario.
-                    font-size: 10px;
-                    width: 12px;
-                    color: root.item.selected ? Theme.accent : Theme.muted;
-                }
-            }
-        }
-        Rectangle {
-            width: root.can-reorder ? 58px : 0px;
-            visible: root.can-reorder;
-            HorizontalLayout {
-                spacing: 6px;
-                up := IconButton {
-                    glyph: Icons.up;
-                    tooltip: @tr("Subir");
-                    accessible-description: root.item.name;
-                    size: 26px;
-                    enabled: root.item.can-move-up;
-                    clicked => { root.moved(-1); }
-                }
-                down := IconButton {
-                    glyph: Icons.down;
-                    tooltip: @tr("Bajar");
-                    accessible-description: root.item.name;
-                    size: 26px;
-                    enabled: root.item.can-move-down;
-                    clicked => { root.moved(1); }
-                }
+    }
+    VerticalLayout {
+        alignment: center;
+        down := IconButton {
+            glyph: Icons.down;
+            tooltip: @tr("Bajar");
+            accessible-description: root.item.name;
+            size: 26px;
+            enabled: root.item.can-move-down;
+            clicked => {
+                let focused = self.has-focus;
+                root.moved(1);
+                if (focused && !root.item.can-move-down) { up.focus-control(); }
             }
         }
     }
@@ -404,7 +408,7 @@ export component SettingsWindow inherits Window {
     icon: @image-url("icons/tray.png");
     preferred-width: 860px + Theme.constraints-refresh;
     preferred-height: 620px;
-    min-width: 700px;
+    min-width: 752px;
     min-height: 460px;
     background: Theme.window;
     default-font-family: "Segoe UI Variable Text";
@@ -437,31 +441,24 @@ export component SettingsWindow inherits Window {
 
     // Servicios
     in property <[ServiceRow]> services;
-    in property <bool> has-selected-service;
-    in property <string> service-title;
+    // Los subítems de «Servicios» están a la vista.
+    in-out property <bool> services-expanded;
+    // El servicio de la página abierta; está elegido siempre que `section` es 1.
+    in property <ServiceRow> selected-service;
     in property <string> service-note;
     in property <[FormFieldRow]> fields;
     in property <string> form-message;
     in property <bool> form-message-is-error;
     callback select-service(int);
-    callback toggle-service(int, bool);
-    callback move-service(int, int);
+    // Actúan sobre el servicio elegido.
+    callback toggle-service(bool);
+    callback move-service(int);
     callback field-edited(int, string);
     callback field-selected(int, int);
     callback field-toggled(int, bool);
     callback clear-secret(int);
     callback restore-field(int);
     callback save-service();
-
-    private property <string> service-focus-id;
-    private property <ServiceFocus> service-focus-action;
-    private property <int> service-focus-request;
-
-    function keep-service-focused(id: string, action: ServiceFocus) {
-        root.service-focus-id = id;
-        root.service-focus-action = action;
-        root.service-focus-request += 1;
-    }
 
     // Atajos
     in property <[ShortcutRow]> shortcuts;
@@ -489,37 +486,57 @@ export component SettingsWindow inherits Window {
     HorizontalLayout {
         // Barra lateral
         Rectangle {
-            width: 180px;
+            width: 232px;
             background: Theme.card;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 4px;
-                alignment: start;
-                Text {
-                    text: @tr("Configuración");
-                    font-size: 13px;
-                    font-weight: 700;
-                    color: Theme.text;
-                    height: 34px;
-                    vertical-alignment: center;
-                }
-                NavItem {
-                    text: @tr("General");
-                    glyph: Icons.settings;
-                    selected: root.section == 0;
-                    clicked => { root.section = 0; }
-                }
-                NavItem {
-                    text: @tr("Servicios");
-                    glyph: Icons.translate;
-                    selected: root.section == 1;
-                    clicked => { root.section = 1; }
-                }
-                NavItem {
-                    text: @tr("Atajos");
-                    glyph: "\u{E765}";
-                    selected: root.section == 2;
-                    clicked => { root.section = 2; }
+            // Se desplaza solo si los servicios no caben con la ventana muy baja.
+            nav-scroll := ScrollView {
+                content-height: nav.preferred-height;
+                nav := VerticalLayout {
+                    width: nav-scroll.visible-width;
+                    padding: 12px;
+                    spacing: 4px;
+                    alignment: start;
+                    Text {
+                        text: @tr("Configuración");
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        height: 34px;
+                        vertical-alignment: center;
+                    }
+                    NavItem {
+                        text: @tr("General");
+                        glyph: Icons.settings;
+                        selected: root.section == 0;
+                        clicked => { root.section = 0; }
+                    }
+                    // Solo despliega los servicios; la página cambia al elegir uno.
+                    NavItem {
+                        text: @tr("Servicios");
+                        glyph: Icons.translate;
+                        expandable: true;
+                        expanded: root.services-expanded;
+                        // Plegado, queda marcado en lugar del servicio abierto.
+                        selected: root.section == 1 && !root.services-expanded;
+                        clicked => { root.services-expanded = !root.services-expanded; }
+                    }
+                    if root.services-expanded: VerticalLayout {
+                        spacing: 2px;
+                        for service[index] in root.services: ServiceNavItem {
+                            item: service;
+                            selected: root.section == 1 && service.selected;
+                            clicked => {
+                                root.select-service(index);
+                                root.section = 1;
+                            }
+                        }
+                    }
+                    NavItem {
+                        text: @tr("Atajos");
+                        glyph: "\u{E765}";
+                        selected: root.section == 2;
+                        clicked => { root.section = 2; }
+                    }
                 }
             }
         }
@@ -677,61 +694,38 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // Servicios
-        if root.section == 1: HorizontalLayout {
+        // Página de un servicio
+        if root.section == 1: VerticalLayout {
             horizontal-stretch: 1;
-            VerticalLayout {
-                width: 290px;
-                padding: 16px;
-                spacing: 8px;
-                SectionTitle { text: @tr("Servicios"); }
-                Hint { text: @tr("Usa las flechas para elegir el orden en que aparecen en la ventana principal. Los cambios se guardan al instante."); }
-                Hint { text: @tr("Selecciona el nombre de un servicio para configurarlo."); }
-                ScrollView {
-                    vertical-stretch: 1;
-                    content-height: list.preferred-height;
-                    list := VerticalLayout {
-                        spacing: 2px;
-                        alignment: start;
-                        for service[index] in root.services: ServiceListItem {
-                            item: service;
-                            focus-request: service.id == root.service-focus-id ? root.service-focus-request : 0;
-                            focus-action: root.service-focus-action;
-                            selected => { root.select-service(index); }
-                            toggled(on) => {
-                                root.keep-service-focused(service.id, ServiceFocus.activation);
-                                root.toggle-service(index, on);
-                            }
-                            moved(delta) => {
-                                root.keep-service-focused(service.id, delta < 0 ? ServiceFocus.move-up : ServiceFocus.move-down);
-                                root.move-service(index, delta);
-                            }
-                        }
-                    }
-                }
-            }
-            Rectangle { width: 1px; background: Theme.border; }
-            ScrollView {
-                horizontal-stretch: 1;
+            form-scroll := ScrollView {
+                private property <string> service-id: root.selected-service.id;
+                // Al pasar a otro servicio, su página empieza desde arriba.
+                changed service-id => { self.content-y = 0; }
+                vertical-stretch: 1;
                 content-height: form.preferred-height;
                 form := VerticalLayout {
                     padding: 24px;
                     spacing: 12px;
                     alignment: start;
-                    if !root.has-selected-service: Hint {
-                        text: @tr("Elige un servicio de la lista para configurarlo.");
+                    SectionTitle { text: root.selected-service.name; }
+                    if root.selected-service.needs-setup: Message {
+                        text: @tr("Falta configurarlo");
+                        is-error: true;
                     }
-                    if root.has-selected-service: SectionTitle { text: root.service-title; }
-                    if root.has-selected-service && root.service-note != "": Hint { text: root.service-note; }
-                    if root.has-selected-service && root.fields.length > 0: Hint {
-                        text: @tr("Los cambios del formulario se aplican al pulsar «Guardar».");
+                    if root.service-note != "": Hint { text: root.service-note; }
+                    ServiceControls {
+                        item: root.selected-service;
+                        toggled(on) => { root.toggle-service(on); }
+                        moved(delta) => { root.move-service(delta); }
                     }
-                    if root.has-selected-service && root.fields.length == 0: Hint {
+                    Rectangle { height: 1px; background: Theme.border; }
+                    if root.fields.length == 0: Hint {
                         text: @tr("Este servicio no necesita configuración.");
                     }
                     for field[index] in root.fields: VerticalLayout {
                         spacing: 4px;
                         HorizontalLayout {
+                            alignment: start;
                             spacing: 8px;
                             FieldLabel { text: field.required ? field.label + " *" : field.label; }
                             if field.kind == FormFieldKind.secret && field.has-secret: Text {
@@ -807,17 +801,26 @@ export component SettingsWindow inherits Window {
                             wrap: word-wrap;
                         }
                     }
-                    if root.form-message != "": Message {
-                        text: root.form-message;
-                        is-error: root.form-message-is-error;
+                }
+            }
+            if root.fields.length > 0 || root.form-message != "": Rectangle { height: 1px; background: Theme.border; }
+            if root.fields.length > 0 || root.form-message != "": HorizontalLayout {
+                padding: 12px;
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 12px;
+                if root.fields.length > 0: VerticalLayout {
+                    alignment: center;
+                    PrimaryButton {
+                        text: @tr("Guardar");
+                        clicked => { root.save-service(); }
                     }
-                    if root.has-selected-service && root.fields.length > 0: HorizontalLayout {
-                        alignment: start;
-                        PrimaryButton {
-                            text: @tr("Guardar");
-                            clicked => { root.save-service(); }
-                        }
-                    }
+                }
+                Message {
+                    horizontal-stretch: 1;
+                    text: root.form-message;
+                    is-error: root.form-message-is-error;
+                    vertical-alignment: center;
                 }
             }
         }

@@ -276,8 +276,17 @@ msgstr "Checked when nawisimi starts. The new version is downloaded in the backg
 msgid "Guardar"
 msgstr "Save"
 
-msgid "Activar o desactivar {}"
-msgstr "Enable or disable {}"
+msgid "Mostrar en la ventana principal"
+msgstr "Show in the main window"
+
+msgid "Orden"
+msgstr "Order"
+
+msgid "Activo"
+msgstr "Enabled"
+
+msgid "Inactivo"
+msgstr "Disabled"
 
 msgid "Configurar {}"
 msgstr "Configure {}"
@@ -285,20 +294,8 @@ msgstr "Configure {}"
 msgid "Seleccionado"
 msgstr "Selected"
 
-msgid "Usa las flechas para elegir el orden en que aparecen en la ventana principal. Los cambios se guardan al instante."
-msgstr "Use the arrows to choose the order in which they appear in the main window. Changes are saved immediately."
-
-msgid "Selecciona el nombre de un servicio para configurarlo."
-msgstr "Select a service name to configure it."
-
-msgid "Los cambios del formulario se aplican al pulsar «Guardar»."
-msgstr "Changes to the form take effect when you select Save."
-
 msgid "Borrar una clave tiene efecto inmediato."
 msgstr "Removing a key takes effect immediately."
-
-msgid "Elige un servicio de la lista para configurarlo."
-msgstr "Choose a service from the list to set it up."
 
 msgid "Este servicio no necesita configuración."
 msgstr "This service needs no setup."
