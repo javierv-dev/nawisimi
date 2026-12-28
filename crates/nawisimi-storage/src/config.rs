@@ -41,6 +41,11 @@ pub const UI_SCALES: [u32; 4] = [100, 115, 125, 150];
 /// ve chico (decisión 0010).
 pub const DEFAULT_UI_SCALE: u32 = 115;
 
+/// Tamaños del texto que se lee (original y traducciones), en píxeles lógicos. Es la lista del
+/// selector de Configuración › General; cualquier otro valor del archivo se descarta.
+pub const TEXT_SIZES: [u32; 7] = [12, 13, 14, 16, 18, 20, 24];
+pub const DEFAULT_TEXT_SIZE: u32 = 13;
+
 /// Configuración de la app. Las claves del TOML son los nombres de los campos (snake_case).
 ///
 /// Debe haber un único `AppConfig` compartido por toda la app (por ejemplo, detrás de un
@@ -77,6 +82,13 @@ pub struct AppConfig {
     /// Tamaño de la interfaz, en porcentaje: uno de [`UI_SCALES`]. Se multiplica por la escala de
     /// Windows de cada monitor, así que 115 es «15 % más grande que lo que pide Windows».
     pub ui_scale: u32,
+    /// Familia de fuente de la interfaz; `None` es la predeterminada (decisión 0014). No se
+    /// comprueba que esté instalada: si falta, Slint usa una de respaldo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Tamaño del texto original y de las traducciones: uno de [`TEXT_SIZES`]. Se suma a
+    /// `ui_scale`, que agranda todo.
+    pub text_size: u32,
     /// Motor con el que se reconoce el texto de una captura. Si PaddleOCR no está disponible o
     /// falla, la app usa el OCR de Windows (decisión 0011).
     pub ocr_engine: OcrEngine,
@@ -102,6 +114,8 @@ impl fmt::Debug for AppConfig {
             .field("ui_lang", &self.ui_lang)
             .field("check_updates", &self.check_updates)
             .field("ui_scale", &self.ui_scale)
+            .field("font_family", &self.font_family)
+            .field("text_size", &self.text_size)
             .field("ocr_engine", &self.ocr_engine)
             .field("provider_settings", &self.provider_settings)
             .finish()
@@ -124,6 +138,8 @@ impl Default for AppConfig {
             ui_lang: UiLanguage::System,
             check_updates: true,
             ui_scale: DEFAULT_UI_SCALE,
+            font_family: None,
+            text_size: DEFAULT_TEXT_SIZE,
             ocr_engine: OcrEngine::default(),
             provider_settings: BTreeMap::new(),
         }
@@ -463,6 +479,8 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
     let ui_lang: Option<UiLanguage> = take(&mut table, "ui_lang", "ui_lang", warnings);
     let check_updates: Option<bool> = take(&mut table, "check_updates", "check_updates", warnings);
     let ui_scale: Option<u32> = take(&mut table, "ui_scale", "ui_scale", warnings);
+    let font_family: Option<String> = take(&mut table, "font_family", "font_family", warnings);
+    let text_size: Option<u32> = take(&mut table, "text_size", "text_size", warnings);
     let ocr_engine: Option<OcrEngine> = take(&mut table, "ocr_engine", "ocr_engine", warnings);
 
     let shortcuts = match table.remove("shortcuts") {
@@ -527,6 +545,10 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
         ui_lang: ui_lang.unwrap_or(defaults.ui_lang),
         check_updates: check_updates.unwrap_or(defaults.check_updates),
         ui_scale: valid_ui_scale(ui_scale, defaults.ui_scale, warnings),
+        font_family: font_family
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty()),
+        text_size: valid_text_size(text_size, defaults.text_size, warnings),
         ocr_engine: ocr_engine.unwrap_or(defaults.ocr_engine),
         provider_settings,
     }
@@ -543,6 +565,22 @@ fn valid_ui_scale(value: Option<u32>, default: u32, warnings: &mut Vec<ConfigWar
                 warnings,
                 "ui_scale",
                 "debe ser 100, 115, 125 o 150; se usa el de por defecto",
+            );
+            default
+        }
+        None => default,
+    }
+}
+
+/// Igual que [`valid_ui_scale`], para [`TEXT_SIZES`].
+fn valid_text_size(value: Option<u32>, default: u32, warnings: &mut Vec<ConfigWarning>) -> u32 {
+    match value {
+        Some(size) if TEXT_SIZES.contains(&size) => size,
+        Some(_) => {
+            warn(
+                warnings,
+                "text_size",
+                "debe ser 12, 13, 14, 16, 18, 20 o 24; se usa el de por defecto",
             );
             default
         }
@@ -660,6 +698,8 @@ mod tests {
             ui_lang: UiLanguage::English,
             check_updates: false,
             ui_scale: 150,
+            font_family: Some("Georgia".into()),
+            text_size: 20,
             ocr_engine: OcrEngine::Paddle,
             provider_settings: BTreeMap::new(),
         };
@@ -831,6 +871,46 @@ mod tests {
             let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
             assert_eq!(keys, ["ui_scale"], "{text}");
         }
+    }
+
+    #[test]
+    fn text_size_is_13_by_default_and_only_accepts_listed_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // Un archivo de una versión anterior, sin la clave: queda en 13 y no avisa.
+        fs::write(&path, "target_lang = \"fr\"\n").unwrap();
+        let loaded = load_with_warnings(&path).unwrap();
+        assert_eq!(loaded.config.text_size, 13);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+
+        for size in TEXT_SIZES {
+            fs::write(&path, format!("text_size = {size}\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.text_size, size);
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        }
+
+        for text in ["0", "15", "400", "-14", "14.5", "\"14\""] {
+            fs::write(&path, format!("text_size = {text}\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.text_size, DEFAULT_TEXT_SIZE, "{text}");
+            let keys: Vec<&str> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+            assert_eq!(keys, ["text_size"], "{text}");
+        }
+    }
+
+    #[test]
+    fn an_empty_font_family_is_the_default_one_and_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (text, expected) in [("", None), ("  ", None), (" Georgia ", Some("Georgia"))] {
+            fs::write(&path, format!("font_family = \"{text}\"\n")).unwrap();
+            let loaded = load_with_warnings(&path).unwrap();
+            assert_eq!(loaded.config.font_family.as_deref(), expected);
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        }
+        let text = toml::to_string_pretty(&AppConfig::default()).unwrap();
+        assert!(!text.contains("font_family"), "{text}");
     }
 
     #[test]

@@ -11,6 +11,11 @@ export global Theme {
     // (`views::refresh_size_limits`, decisión 0010). No sirve en la ventana principal, cuyo mínimo y
     // máximo son iguales: ahí el ancho preferido queda fijado por ellos.
     in-out property <length> constraints-refresh: 0px;
+    // Fuente que eligió el usuario; vacía es la predeterminada (decisión 0014).
+    in property <string> custom-font;
+    out property <string> font-family: custom-font != "" ? custom-font : "Segoe UI Variable Text";
+    // Tamaño del texto que se lee: el original y las traducciones. El resto tiene el suyo.
+    in property <length> reading-size: 13px;
     out property <color> window: dark ? #1f1f1f : #f3f3f3;
     out property <color> card: dark ? #2a2a2a : #ffffff;
     out property <color> card-hover: dark ? #323232 : #f7f7f7;

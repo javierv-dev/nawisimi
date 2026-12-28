@@ -46,12 +46,18 @@ pub fn is_dark() -> bool {
     }
 }
 
+/// Pone en una ventana el tema, la fuente y el tamaño del texto de la configuración. Devuelve si el
+/// tema es oscuro.
 fn apply_content_theme<C: ComponentHandle>(ui: &C) -> bool
 where
     for<'a> Theme<'a>: Global<'a, C>,
 {
     let dark = is_dark();
-    ui.global::<Theme>().set_dark(dark);
+    let config = crate::app::core().config();
+    let theme = ui.global::<Theme>();
+    theme.set_dark(dark);
+    theme.set_custom_font(config.font_family.as_deref().unwrap_or_default().into());
+    theme.set_reading_size(config.text_size as f32);
     dark
 }
 

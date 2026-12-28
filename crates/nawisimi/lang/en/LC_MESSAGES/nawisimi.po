@@ -234,6 +234,21 @@ msgstr "Interface size"
 msgid "Agranda o achica el texto, los controles y las ventanas, sobre la escala de Windows de cada monitor. Se aplica al guardar."
 msgstr "Makes the text, controls and windows larger or smaller, on top of the Windows scale of each monitor. Applied when you save."
 
+msgid "Fuente"
+msgstr "Font"
+
+msgid "Predeterminada"
+msgstr "Default"
+
+msgid "Se usa en todas las ventanas. Se aplica al guardar."
+msgstr "Used in every window. Applied when you save."
+
+msgid "Tamaño del texto"
+msgstr "Text size"
+
+msgid "Cambia solo el texto original y las traducciones, también en el historial. Se aplica al guardar."
+msgstr "Changes only the original text and the translations, also in the history. Applied when you save."
+
 msgid "Más información: {}"
 msgstr "More information: {}"
 

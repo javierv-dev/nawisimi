@@ -1,9 +1,12 @@
+import { Theme } from "theme.slint";
+
 // Cubre el monitor con una foto fija de la pantalla, oscurecida. El usuario arrastra para elegir la
 // región del OCR; Escape o el clic derecho cancelan.
 export component CaptureOverlay inherits Window {
     title: "nawisimi capture";
     no-frame: true;
     always-on-top: true;
+    default-font-family: Theme.font-family;
 
     in property <image> screenshot;
     // La misma foto ya oscurecida. Viene hecha desde Rust: un rectángulo semitransparente encima

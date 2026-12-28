@@ -9,15 +9,17 @@
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use std::sync::OnceLock;
 
 use nawisimi_core::Lang;
 use nawisimi_core::settings_schema::{FieldKind, SettingValue, SettingsSchema, SettingsValues};
 use nawisimi_core::{ProviderDescriptor, TranslateProvider};
 use nawisimi_ocr_paddle::Unavailable;
-use nawisimi_platform_windows::autostart;
 use nawisimi_platform_windows::hotkeys::{HeldKeys, Hotkey};
+use nawisimi_platform_windows::{autostart, fonts};
 use nawisimi_storage::{
-    AppConfig, DEFAULT_UI_SCALE, OcrEngine, Shortcuts, ThemeMode, UI_SCALES, UiLanguage,
+    AppConfig, DEFAULT_TEXT_SIZE, DEFAULT_UI_SCALE, OcrEngine, Shortcuts, TEXT_SIZES, ThemeMode,
+    UI_SCALES, UiLanguage,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -60,6 +62,58 @@ fn ui_scale_at(index: i32) -> u32 {
         .and_then(|index| UI_SCALES.get(index))
         .copied()
         .unwrap_or(DEFAULT_UI_SCALE)
+}
+
+/// Posición de `size` en el selector «Tamaño del texto» (el orden de [`TEXT_SIZES`]).
+fn text_size_index(size: u32) -> i32 {
+    TEXT_SIZES
+        .iter()
+        .position(|candidate| *candidate == size)
+        .or_else(|| TEXT_SIZES.iter().position(|d| *d == DEFAULT_TEXT_SIZE))
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(0)
+}
+
+/// Tamaño que corresponde a la posición del selector; una posición inválida da el de por defecto.
+fn text_size_at(index: i32) -> u32 {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| TEXT_SIZES.get(index))
+        .copied()
+        .unwrap_or(DEFAULT_TEXT_SIZE)
+}
+
+/// Fuentes instaladas; vacío si no se pudieron leer. Se leen una vez por ejecución: Slint tampoco
+/// ve las que se instalan con la app abierta.
+fn font_families() -> &'static [String] {
+    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        fonts::installed_families().unwrap_or_else(|error| {
+            tracing::warn!("no se pudieron leer las fuentes instaladas: {error}");
+            Vec::new()
+        })
+    })
+}
+
+/// Posición de `font` en el selector «Fuente», que empieza con «Predeterminada». Una fuente que ya
+/// no está instalada cae en esa.
+fn font_index(font: Option<&str>, families: &[String]) -> i32 {
+    font.and_then(|font| families.iter().position(|family| family == font))
+        .and_then(|index| i32::try_from(index + 1).ok())
+        .unwrap_or(0)
+}
+
+/// Fuente que corresponde a la posición del selector; `None` es la predeterminada. Sin lista de
+/// fuentes no hubo nada que elegir y se conserva `current`.
+fn font_at(index: i32, families: &[String], current: Option<String>) -> Option<String> {
+    if families.is_empty() {
+        return current;
+    }
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| families.get(index))
+        .cloned()
 }
 
 /// Los motores de OCR, en el orden del selector de `settings-window.slint`.
@@ -973,6 +1027,16 @@ impl SettingsView {
                 .unwrap_or(0),
         );
         self.ui.set_ui_scale_index(ui_scale_index(config.ui_scale));
+        let families = font_families();
+        self.ui.set_font_names(strings(
+            std::iter::once(tr("Predeterminada")).chain(families.iter().cloned()),
+        ));
+        self.ui
+            .set_font_index(font_index(config.font_family.as_deref(), families));
+        self.ui
+            .set_text_size_names(strings(TEXT_SIZES.iter().map(|size| format!("{size} px"))));
+        self.ui
+            .set_text_size_index(text_size_index(config.text_size));
         // Una voz desconocida cae en la de Windows, igual que `app::build_tts`.
         let voice = voices
             .iter()
@@ -1017,6 +1081,8 @@ impl SettingsView {
             .copied()
             .unwrap_or(UiLanguage::System);
         let ui_scale = ui_scale_at(self.ui.get_ui_scale_index());
+        let font_choice = self.ui.get_font_index();
+        let text_size = text_size_at(self.ui.get_text_size_index());
         let check_updates = self.ui.get_check_updates();
         let ocr_engine = ocr_engine_at(self.ui.get_ocr_engine_index());
         let voices = registry::tts_descriptors();
@@ -1044,6 +1110,8 @@ impl SettingsView {
             config.proxy = proxy;
             config.check_updates = check_updates;
             config.ui_scale = ui_scale;
+            config.font_family = font_at(font_choice, font_families(), config.font_family.take());
+            config.text_size = text_size;
             config.ocr_engine = ocr_engine;
         });
         match result {
@@ -1628,6 +1696,37 @@ mod tests {
 
     fn text(value: &str) -> String {
         value.to_owned()
+    }
+
+    // --- fuente y tamaño del texto ---
+
+    #[test]
+    fn text_sizes_match_their_position() {
+        for (index, size) in TEXT_SIZES.into_iter().enumerate() {
+            let index = i32::try_from(index).unwrap();
+            assert_eq!(text_size_index(size), index);
+            assert_eq!(text_size_at(index), size);
+        }
+        assert_eq!(text_size_at(text_size_index(15)), DEFAULT_TEXT_SIZE);
+        assert_eq!(text_size_at(-1), DEFAULT_TEXT_SIZE);
+        assert_eq!(text_size_at(99), DEFAULT_TEXT_SIZE);
+    }
+
+    #[test]
+    fn the_font_list_starts_with_the_default_one() {
+        let families = [text("Arial"), text("Georgia")];
+        assert_eq!(font_index(None, &families), 0);
+        assert_eq!(font_index(Some("Georgia"), &families), 2);
+        // Ya no está instalada.
+        assert_eq!(font_index(Some("Otra"), &families), 0);
+
+        let current = Some(text("Otra"));
+        assert_eq!(font_at(0, &families, current.clone()), None);
+        assert_eq!(font_at(2, &families, None), Some(text("Georgia")));
+        assert_eq!(font_at(-1, &families, None), None);
+        assert_eq!(font_at(3, &families, None), None);
+        // Sin lista, guardar no borra la fuente que ya estaba.
+        assert_eq!(font_at(0, &[], current.clone()), current);
     }
 
     // --- proxy y URL ---

@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod capture;
 pub mod clipboard;
 pub mod clipboard_watch;
+pub mod fonts;
 pub mod hotkeys;
 pub mod locale;
 pub mod ocr;

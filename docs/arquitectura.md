@@ -301,6 +301,10 @@ El español es el idioma base y el inglés una traducción; el detalle y los mot
 
 `ui_scale` en `config.toml` (100, 115 por defecto, 125 o 150) agranda texto, controles y ventanas a la vez: cada ventana usa la escala de Windows de su monitor por ese porcentaje, menos la capa del OCR. La lógica está en `views/scale.rs` y `views/mod.rs`; el mecanismo, la evidencia del código de Slint y las limitaciones, en la [decisión 0010](decisiones/0010-tamano-de-la-interfaz.md).
 
+## Fuente y tamaño del texto
+
+`font_family` en `config.toml` cambia la fuente de todas las ventanas (sin la clave, `Segoe UI Variable Text`) y `text_size` (12 a 24 px, 13 por defecto) solo el tamaño del texto original y de las traducciones. Rust los pasa a `Theme.custom-font` y `Theme.reading-size` en `views::apply_content_theme`; la lista de fuentes sale de `nawisimi-platform-windows::fonts`. Motivos y límites, en la [decisión 0014](decisiones/0014-fuente-y-tamano-del-texto.md).
+
 ## Motor PaddleOCR
 
 PaddleOCR (PP-OCRv5 mobile, `oar-ocr` sobre ONNX Runtime) reconoce mejor que el OCR de Windows, pero reserva 250–460 MB que ONNX Runtime no devuelve y exige AVX2 y la CRT dinámica. Por eso vive en un proceso aparte, `nawisimi-ocr.exe`; el detalle y los motivos están en la [decisión 0011](decisiones/0011-motor-paddleocr.md).

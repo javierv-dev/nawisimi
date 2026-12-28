@@ -411,7 +411,7 @@ export component SettingsWindow inherits Window {
     min-width: 752px;
     min-height: 460px;
     background: Theme.window;
-    default-font-family: "Segoe UI Variable Text";
+    default-font-family: Theme.font-family;
 
     // 0 = General, 1 = Servicios, 2 = Atajos.
     in-out property <int> section: 0;
@@ -428,6 +428,12 @@ export component SettingsWindow inherits Window {
     // 0 = 100 %, 1 = 115 %, 2 = 125 %, 3 = 150 % (el orden de `UI_SCALES` en nawisimi-storage).
     in-out property <int> ui-scale-index;
     in-out property <int> voice-index;
+    // La primera es «Predeterminada».
+    in property <[string]> font-names;
+    in-out property <int> font-index;
+    // El orden de `TEXT_SIZES` en nawisimi-storage.
+    in property <[string]> text-size-names;
+    in-out property <int> text-size-index;
     // 0 = OCR de Windows, 1 = PaddleOCR (el orden de `OCR_ENGINES` en settings.rs).
     in-out property <int> ocr-engine-index;
     // Por qué PaddleOCR no está disponible (vacío si lo está); solo se muestra al elegirlo.
@@ -625,6 +631,29 @@ export component SettingsWindow inherits Window {
                                 model: root.voice-names;
                                 current-index <=> root.voice-index;
                                 accessible-label: @tr("Voz para leer en voz alta");
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: general.gap;
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Fuente");
+                            info: @tr("Se usa en todas las ventanas. Se aplica al guardar.");
+                            ComboBox {
+                                model: root.font-names;
+                                current-index <=> root.font-index;
+                                accessible-label: @tr("Fuente");
+                            }
+                        }
+                        SettingCell {
+                            width: general.column;
+                            label: @tr("Tamaño del texto");
+                            info: @tr("Cambia solo el texto original y las traducciones, también en el historial. Se aplica al guardar.");
+                            ComboBox {
+                                model: root.text-size-names;
+                                current-index <=> root.text-size-index;
+                                accessible-label: @tr("Tamaño del texto");
                             }
                         }
                     }

@@ -68,6 +68,7 @@ impl CaptureOverlayView {
         };
         self.ui.set_screenshot(to_image(&clear));
         self.ui.set_dimmed(to_image(&dimmed));
+        super::apply_content_theme(&self.ui);
         self.ui.invoke_reset();
         let window = self.ui.window();
         window.set_position(PhysicalPosition::new(

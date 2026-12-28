@@ -22,7 +22,7 @@ use slint::{
 use super::{Fit, scale};
 use crate::app::{self, BrokenProvider};
 use crate::i18n::{self, tr, tr_args};
-use crate::ui::{CardData, CardState, Theme};
+use crate::ui::{CardData, CardState};
 use crate::{MainWindow, Notice, registry, views};
 
 /// Primera entrada de la lista de origen: deja que la app detecte el idioma.
@@ -512,9 +512,9 @@ impl MainWindowView {
 
     // --- Configuración -------------------------------------------------------------------
 
-    /// Tema, idiomas y tarjetas según la configuración actual.
+    /// Tema, fuente, idiomas y tarjetas según la configuración actual.
     fn refresh_from_config(&self) {
-        self.ui.global::<Theme>().set_dark(views::is_dark());
+        views::apply_content_theme(&self.ui);
         self.refresh_language_lists();
         self.refresh_languages();
         self.sync_cards();

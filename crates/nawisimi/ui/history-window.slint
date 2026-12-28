@@ -56,7 +56,7 @@ export component HistoryWindow inherits Window {
     min-width: 440px;
     min-height: 360px;
     background: Theme.window;
-    default-font-family: "Segoe UI Variable Text";
+    default-font-family: Theme.font-family;
 
     in property <[HistoryRow]> rows;
     // Texto cuando no hay filas (vacío, sin resultados, historial no disponible).
@@ -265,7 +265,7 @@ export component HistoryWindow inherits Window {
                         }
                         Text {
                             text: row.source;
-                            font-size: 13px;
+                            font-size: Theme.reading-size - 1px;
                             color: Theme.muted;
                             wrap: word-wrap;
                         }
@@ -283,7 +283,7 @@ export component HistoryWindow inherits Window {
                                 }
                                 Text {
                                     text: result.text;
-                                    font-size: 14px;
+                                    font-size: Theme.reading-size;
                                     color: result.failed ? Theme.error : Theme.text;
                                     wrap: word-wrap;
                                 }

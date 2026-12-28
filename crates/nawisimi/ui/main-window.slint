@@ -273,7 +273,7 @@ component ResultCard inherits Rectangle {
                         : root.data.state == CardState.streaming ? root.data.body + "│"
                         : root.data.body;
                     wrap: word-wrap;
-                    font-size: 14px;
+                    font-size: Theme.reading-size;
                     color: root.data.state == CardState.idle ? Theme.muted : Theme.text;
                 }
             }
@@ -429,7 +429,7 @@ export component MainWindow inherits Window {
     max-height: root.window-height;
     preferred-height: root.window-height;
     background: Theme.window;
-    default-font-family: "Segoe UI Variable Text";
+    default-font-family: Theme.font-family;
 
     // Entrada y resultados.
     in-out property <string> source-text;
@@ -738,19 +738,21 @@ export component MainWindow inherits Window {
                                         single-line: false;
                                         wrap: word-wrap;
                                         text <=> root.source-text;
-                                        font-size: 14px;
+                                        font-size: Theme.reading-size;
                                         color: Theme.text;
                                         selection-background-color: Theme.accent.transparentize(55%);
                                         selection-foreground-color: Theme.text;
                                         accessible-role: text-input;
                                         accessible-label: @tr("Texto a traducir");
                                         edited => { root.source-edited(); }
+                                        // Alto aproximado de una línea.
+                                        private property <length> line: Theme.reading-size * 1.6;
                                         // Mantiene el cursor a la vista al escribir o moverse.
                                         cursor-position-changed(position) => {
                                             if (position.y + flick.content-y < 0) {
                                                 flick.content-y = -position.y;
-                                            } else if (position.y + 22px + flick.content-y > flick.height) {
-                                                flick.content-y = flick.height - position.y - 22px;
+                                            } else if (position.y + self.line + flick.content-y > flick.height) {
+                                                flick.content-y = flick.height - position.y - self.line;
                                             }
                                         }
                                     }
@@ -760,7 +762,7 @@ export component MainWindow inherits Window {
                                     y: 0px;
                                     width: parent.width;
                                     text: @tr("Escribe o pega el texto que quieres traducir");
-                                    font-size: 14px;
+                                    font-size: Theme.reading-size;
                                     color: Theme.muted;
                                     wrap: word-wrap;
                                     // Deja pasar los clics a la entrada.
