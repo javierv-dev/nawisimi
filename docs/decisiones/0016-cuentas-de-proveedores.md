@@ -12,6 +12,7 @@ El servicio compatible con OpenAI guardaba una sola configuración. Quien prueba
 - **Cada cuenta tiene un id de almacenamiento** (`openai-compat`, `openai-compat-2`…). Sus valores van en `[provider_settings.<id>]` y su clave en el Administrador de credenciales, igual que los de cualquier proveedor. La lista y la cuenta en uso van en `[provider_accounts.openai-compat]`.
 - **Una configuración anterior pasa a ser la primera cuenta** y conserva el id `openai-compat`: no se mueve ningún dato ni ninguna clave.
 - **Plantillas** (`openai_templates.rs`): URL, modelo y parámetros recomendados. Se copian al crear la cuenta y todo se puede editar. Cambiar una plantilla en otra versión no toca las cuentas guardadas.
+- **Temperatura de las plantillas:** 0.3 en OpenRouter, Vaaya, Mistral y OpenAI, para que la traducción varíe menos. Vacía (la del servidor) en Gemini, porque Google pide no bajarla de 1.0; en Groq y Cerebras, porque su modelo razona y no se probó; y donde el modelo lo elige el usuario.
 - **«Buscar modelos»** consulta `GET /models` del servidor, solo cuando el usuario lo pide: los modelos gratuitos cambian seguido y el recomendado puede dejar de existir.
 - Se cambia de cuenta en Configuración y en el menú ⋯ de la tarjeta.
 

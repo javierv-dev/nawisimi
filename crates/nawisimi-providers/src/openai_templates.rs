@@ -14,6 +14,9 @@ pub struct OpenAiTemplate {
     pub name: &'static str,
     pub base_url: &'static str,
     pub model: &'static str,
+    /// Vacía: la del servidor. Baja, la traducción varía menos; solo se fija en modelos que la
+    /// aceptan y cuyo proveedor no pide dejarla en su valor.
+    pub temperature: &'static str,
     /// Objeto JSON o vacío.
     pub extra_body: &'static str,
     /// En español: la interfaz la traduce.
@@ -30,6 +33,7 @@ impl OpenAiTemplate {
         for (key, value) in [
             ("base_url", self.base_url),
             ("model", self.model),
+            ("temperature", self.temperature),
             ("extra_body", self.extra_body),
         ] {
             if !value.is_empty() {
@@ -39,6 +43,8 @@ impl OpenAiTemplate {
         values
     }
 }
+
+const LOW_TEMPERATURE: &str = "0.3";
 
 const FREE_WITH_LIMITS: &str = "Gratis con límites.";
 const PAID: &str = "De pago.";
@@ -51,6 +57,7 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "OpenRouter",
         base_url: "https://openrouter.ai/api/v1",
         model: "google/gemma-4-31b-it:free",
+        temperature: LOW_TEMPERATURE,
         extra_body: r#"{"reasoning":{"enabled":false}}"#,
         note: FREE_WITH_LIMITS,
         api_key_url: Some("https://openrouter.ai/keys"),
@@ -61,6 +68,7 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "Groq",
         base_url: "https://api.groq.com/openai/v1",
         model: "openai/gpt-oss-120b",
+        temperature: "",
         extra_body: r#"{"reasoning_effort":"low"}"#,
         note: FREE_WITH_LIMITS,
         api_key_url: Some("https://console.groq.com/keys"),
@@ -71,6 +79,8 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "Google Gemini",
         base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
         model: "gemini-3.1-flash-lite",
+        // Google pide no bajarla de 1.0 en Gemini 3: puede repetirse sin fin o empeorar.
+        temperature: "",
         extra_body: r#"{"reasoning_effort":"minimal"}"#,
         note: "Gratis con límites. En el plan gratuito, Google puede usar los textos para mejorar \
                sus productos.",
@@ -82,6 +92,7 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "Vaaya",
         base_url: "https://vaaya.ai/api/llm/v1",
         model: "google/gemma-4-26b-a4b-it:free",
+        temperature: LOW_TEMPERATURE,
         extra_body: "",
         note: "Gratis con límites. Pide una cuenta de GitHub.",
         api_key_url: Some("https://vaaya.ai/free-llm-api/key"),
@@ -92,6 +103,7 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "Cerebras",
         base_url: "https://api.cerebras.ai/v1",
         model: "gpt-oss-120b",
+        temperature: "",
         extra_body: r#"{"reasoning_effort":"low"}"#,
         note: "Prueba con crédito limitado. Pide un método de pago.",
         api_key_url: Some("https://cloud.cerebras.ai/"),
@@ -102,6 +114,7 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "Mistral",
         base_url: "https://api.mistral.ai/v1",
         model: "mistral-small-latest",
+        temperature: LOW_TEMPERATURE,
         extra_body: r#"{"reasoning_effort":"none"}"#,
         note: PAID,
         api_key_url: Some("https://console.mistral.ai/api-keys"),
@@ -112,6 +125,8 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "OpenAI",
         base_url: DEFAULT_BASE_URL,
         model: "gpt-6-luna",
+        // `gpt-6-luna` solo la acepta con el razonamiento apagado (`extra_body`).
+        temperature: LOW_TEMPERATURE,
         extra_body: r#"{"reasoning_effort":"none"}"#,
         note: PAID,
         api_key_url: Some("https://platform.openai.com/api-keys"),
@@ -122,6 +137,7 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "Ollama",
         base_url: "http://localhost:11434/v1",
         model: "",
+        temperature: "",
         extra_body: "",
         note: LOCAL,
         api_key_url: None,
@@ -132,6 +148,7 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "LM Studio",
         base_url: "http://localhost:1234/v1",
         model: "",
+        temperature: "",
         extra_body: "",
         note: LOCAL,
         api_key_url: None,
@@ -142,6 +159,7 @@ pub const TEMPLATES: [OpenAiTemplate; 10] = [
         name: "Personalizado",
         base_url: "",
         model: "",
+        temperature: "",
         extra_body: "",
         note: "Cualquier servidor compatible con OpenAI.",
         api_key_url: None,
@@ -221,9 +239,19 @@ mod tests {
             values.iter().map(|(key, _)| key.to_owned()).collect()
         };
         assert_eq!(keys("groq"), ["base_url", "extra_body", "model"]);
-        assert_eq!(keys("vaaya"), ["base_url", "model"]);
+        assert_eq!(keys("vaaya"), ["base_url", "model", "temperature"]);
         assert_eq!(keys("ollama"), ["base_url"]);
         assert!(keys("custom").is_empty());
+    }
+
+    #[test]
+    fn only_tolerant_models_get_a_low_temperature() {
+        let ids: Vec<&str> = TEMPLATES
+            .iter()
+            .filter(|template| template.values().text("temperature") == Some("0.3"))
+            .map(|template| template.id)
+            .collect();
+        assert_eq!(ids, ["openrouter", "vaaya", "mistral", "openai"]);
     }
 
     #[test]
