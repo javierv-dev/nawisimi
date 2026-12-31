@@ -765,10 +765,14 @@ fn finish(text: String) -> Result<String, ProviderError> {
 /// El mensaje del cuerpo de error (`{"error": {"message": ...}}`), o el cuerpo tal cual. Quien lo
 /// llama lo redacta y lo recorta.
 fn error_message(body: &str) -> String {
-    match serde_json::from_str::<ErrorBody>(body) {
-        Ok(parsed) => parsed.error.message,
-        Err(_) => body.to_owned(),
+    if let Ok(parsed) = serde_json::from_str::<ErrorBody>(body) {
+        return parsed.error.message;
     }
+    // Mistral pone `message` en la raíz, sin `error`.
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|parsed| parsed.get("message")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| body.to_owned())
 }
 
 #[cfg(test)]
@@ -782,6 +786,24 @@ mod tests {
 
     use super::*;
     use nawisimi_core::Lang;
+
+    #[test]
+    fn error_message_is_found_inside_error_or_at_the_root() {
+        for (body, expected) in [
+            (r#"{"error": {"message": "sin saldo"}}"#, "sin saldo"),
+            (
+                r#"{"object": "error", "message": "You need a subscription", "code": "2314"}"#,
+                "You need a subscription",
+            ),
+            (
+                r#"{"message": {"detail": []}}"#,
+                r#"{"message": {"detail": []}}"#,
+            ),
+            ("Bad Gateway", "Bad Gateway"),
+        ] {
+            assert_eq!(error_message(body), expected);
+        }
+    }
 
     fn request() -> TranslateRequest {
         TranslateRequest {
