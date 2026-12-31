@@ -1130,6 +1130,8 @@ export component SettingsWindow inherits Window {
                 vertical-stretch: 1;
                 content-height: form.preferred-height;
                 form := VerticalLayout {
+                    // Sin esto, el texto más largo ensancharía la página más allá de la ventana.
+                    width: form-scroll.visible-width;
                     padding: 24px;
                     spacing: 12px;
                     alignment: start;
@@ -1194,7 +1196,10 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             spacing: 8px;
-                            FieldLabel { text: field.required ? field.label + " *" : field.label; }
+                            FieldLabel {
+                                text: field.required ? field.label + " *" : field.label;
+                                wrap: word-wrap;
+                            }
                             if field.kind == FormFieldKind.secret && field.has-secret: Text {
                                 text: @tr("Guardada");
                                 font-size: 12px;
