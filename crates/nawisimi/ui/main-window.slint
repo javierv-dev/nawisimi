@@ -973,6 +973,8 @@ export component MainWindow inherits Window {
                     accessible-role: none;
 
                     for row[index] in root.card-menu: MenuRow {
+                        // Sin contar la barra de desplazamiento, que taparía el borde de la fila.
+                        width: card-menu-list.visible-width;
                         text: row.text;
                         glyph: row.glyph;
                         reserve-glyph: true;
