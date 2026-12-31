@@ -14,6 +14,7 @@
 pub mod deepl;
 pub mod http;
 pub mod openai_compat;
+pub mod openai_templates;
 mod sse;
 
 use nawisimi_core::settings_schema::{SettingsSchema, SettingsValues};

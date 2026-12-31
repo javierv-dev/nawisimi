@@ -12,7 +12,7 @@ use nawisimi_core::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::http::{self, check_http_url, network_error, redact, safe_excerpt};
+use crate::http::{self, REQUEST_TIMEOUT, check_http_url, network_error, redact, safe_excerpt};
 use crate::sse::{self, LineBuffer};
 
 /// Servidor por defecto del formulario: el de OpenAI.
@@ -299,10 +299,7 @@ impl OpenAiCompat {
     }
 
     fn endpoint(&self) -> String {
-        format!(
-            "{}/chat/completions",
-            self.config.base_url.trim().trim_end_matches('/')
-        )
+        endpoint_url(&self.config.base_url, "chat/completions")
     }
 }
 
@@ -391,7 +388,38 @@ struct Choice {
 
 #[derive(Deserialize, Default)]
 struct Delta {
-    content: Option<String>,
+    content: Option<Content>,
+}
+
+/// Casi siempre es un texto; Mistral, al razonar, manda una lista de fragmentos con tipo.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Content {
+    Text(String),
+    Parts(Vec<ContentPart>),
+}
+
+#[derive(Deserialize)]
+struct ContentPart {
+    #[serde(rename = "type")]
+    kind: String,
+    /// `Value` porque en los fragmentos que se ignoran podría no ser un texto.
+    #[serde(default)]
+    text: serde_json::Value,
+}
+
+impl Content {
+    /// Solo lo que es parte de la respuesta: el razonamiento se descarta.
+    fn into_text(self) -> String {
+        match self {
+            Self::Text(text) => text,
+            Self::Parts(parts) => parts
+                .iter()
+                .filter(|part| part.kind == "text")
+                .filter_map(|part| part.text.as_str())
+                .collect(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -426,6 +454,82 @@ fn api_error(status: u16, message: &str, secrets: &[&str]) -> ProviderError {
             message: safe_excerpt(message, secrets, 200),
         },
     }
+}
+
+/// Dirección de un recurso de la API: `base_url` (hasta la versión) más `path`.
+fn endpoint_url(base_url: &str, path: &str) -> String {
+    format!("{}/{path}", base_url.trim().trim_end_matches('/'))
+}
+
+#[derive(Deserialize)]
+struct ModelList {
+    data: Vec<Model>,
+}
+
+#[derive(Deserialize)]
+struct Model {
+    id: String,
+}
+
+/// Los modelos que ofrece el servidor (`GET /models`), ordenados y sin repetir.
+pub async fn list_models(
+    base_url: &str,
+    api_key: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<Vec<String>, ProviderError> {
+    check_http_url(base_url, "base_url")?;
+    let api_key = api_key.map(str::trim).filter(|key| !key.is_empty());
+    let secrets: Vec<&str> = api_key.into_iter().collect();
+
+    let mut builder = http::client(proxy_url)?
+        .get(endpoint_url(base_url, "models"))
+        .timeout(REQUEST_TIMEOUT);
+    if let Some(key) = api_key {
+        builder = builder.bearer_auth(key);
+    }
+    let response = builder
+        .send()
+        .await
+        .map_err(|error| network_error(error, &secrets))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(api_error(status.as_u16(), &error_message(&text), &secrets));
+    }
+    let body = response
+        .bytes()
+        .await
+        .map_err(|error| network_error(error, &secrets))?;
+    // El error de serde puede citar un trozo del texto recibido: pasa por el redactor.
+    let list: ModelList = serde_json::from_slice(&body).map_err(|error| {
+        ProviderError::InvalidResponse(safe_excerpt(&error.to_string(), &secrets, 200))
+    })?;
+
+    Ok(clean_model_ids(
+        list.data.into_iter().map(|model| model.id),
+        is_gemini(base_url),
+    ))
+}
+
+fn is_gemini(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url.trim())
+        .is_ok_and(|url| url.host_str() == Some("generativelanguage.googleapis.com"))
+}
+
+/// Gemini antepone `models/` al id, pero `/chat/completions` lo acepta sin él. En otro servidor el
+/// prefijo puede ser parte del nombre (vLLM con una carpeta `models/`).
+fn clean_model_ids(ids: impl Iterator<Item = String>, is_gemini: bool) -> Vec<String> {
+    let mut models: Vec<String> = ids
+        .map(|id| match id.strip_prefix("models/") {
+            Some(short) if is_gemini => short.to_owned(),
+            _ => id,
+        })
+        .filter(|id| !id.trim().is_empty())
+        .collect();
+    models.sort();
+    models.dedup();
+    models
 }
 
 #[async_trait::async_trait]
@@ -536,7 +640,7 @@ impl StreamState {
             .next()
             .and_then(|choice| choice.delta.content)
         {
-            let visible = self.think.push(&content);
+            let visible = self.think.push(&content.into_text());
             self.emit(visible, deltas);
         }
         Ok(false)
@@ -924,6 +1028,166 @@ mod tests {
             "{error:?}"
         );
         let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("0123456789"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn content_as_a_list_of_parts_keeps_only_the_text() {
+        let chunk = |content: serde_json::Value| {
+            format!(
+                "data: {}\n\n",
+                json!({ "choices": [{ "delta": { "content": content } }] })
+            )
+        };
+        let mut body = [
+            // Solo razonamiento: no produce texto.
+            chunk(json!([{ "type": "thinking", "thinking": [{ "type": "text", "text": "mmm" }] }])),
+            chunk(json!([
+                { "type": "thinking", "thinking": [] },
+                { "type": "text", "text": "Ho" },
+                { "type": "reference", "reference_ids": [1] },
+                { "type": "text", "text": "la" },
+            ])),
+            chunk(json!([])),
+            chunk(json!(null)),
+            // Después del razonamiento, Mistral sigue con texto normal.
+            chunk(json!(" mundo")),
+        ]
+        .concat();
+        body.push_str("data: [DONE]\n\n");
+        let (result, deltas) = translate_body(body).await;
+        assert_eq!(result.unwrap(), "Hola mundo");
+        assert_eq!(deltas, ["Hola", " mundo"]);
+    }
+
+    #[tokio::test]
+    async fn content_of_an_unexpected_type_is_invalid_and_hides_the_key() {
+        for content in [json!(7), json!({ "text": KEY }), json!([KEY])] {
+            let body = format!(
+                "data: {}\n\n",
+                json!({ "choices": [{ "delta": { "content": content } }] })
+            );
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let (result, _) = run(&provider(&server, Some(KEY))).await;
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error, ProviderError::InvalidResponse(_)),
+                "{error:?}"
+            );
+            let shown = format!("{error} {error:?}");
+            assert!(!shown.contains("0123456789"), "{shown}");
+        }
+    }
+
+    /// Un servidor cuyo `GET /v1/models` responde siempre lo mismo.
+    async fn models_server(status: u16, body: &str) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[test]
+    fn only_gemini_ids_lose_their_prefix() {
+        let ids = || {
+            ["models/b", "models/", "a", "b"]
+                .into_iter()
+                .map(String::from)
+        };
+        assert_eq!(clean_model_ids(ids(), true), ["a", "b"]);
+        assert_eq!(
+            clean_model_ids(ids(), false),
+            ["a", "b", "models/", "models/b"]
+        );
+        assert!(is_gemini(
+            "https://generativelanguage.googleapis.com/v1beta/openai"
+        ));
+        assert!(!is_gemini("http://localhost:8000/v1"));
+    }
+
+    #[tokio::test]
+    async fn list_models_sorts_and_cleans_the_ids() {
+        let server = models_server(
+            200,
+            r#"{"object":"list","data":[
+                {"id":"zeta","object":"model","owned_by":"x"},
+                {"id":"models/propio"},
+                {"id":""},
+                {"id":"alfa/uno:free"},
+                {"id":"gemini-b"},
+                {"id":"zeta"}
+            ]}"#,
+        )
+        .await;
+        let models = list_models(&format!(" {}/v1/ ", server.uri()), Some(" test-key "), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            models,
+            ["alfa/uno:free", "gemini-b", "models/propio", "zeta"]
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests[0].headers["authorization"], "Bearer test-key");
+    }
+
+    #[tokio::test]
+    async fn list_models_without_a_key_sends_no_authorization() {
+        for key in [None, Some("  ")] {
+            let server = models_server(200, r#"{"data":[]}"#).await;
+            let models = list_models(&format!("{}/v1", server.uri()), key, None).await;
+            assert_eq!(models, Ok(vec![]));
+            let requests = server.received_requests().await.unwrap();
+            assert!(!requests[0].headers.contains_key("authorization"));
+        }
+    }
+
+    #[tokio::test]
+    async fn list_models_maps_errors_without_leaking_the_key() {
+        let echo = format!(r#"{{"error":{{"message":"bad key {KEY}"}}}}"#);
+        let wrong_type = format!(r#"{{"data":"{KEY}"}}"#);
+        type Check = fn(&ProviderError) -> bool;
+        let invalid: Check = |e| matches!(e, ProviderError::InvalidResponse(_));
+        let cases: [(u16, &str, Check); 6] = [
+            (401, &echo, |e| *e == ProviderError::Auth),
+            (429, &echo, |e| *e == ProviderError::RateLimited),
+            (400, &echo, |e| {
+                matches!(e, ProviderError::Api { status: 400, .. })
+            }),
+            (200, "<html>", invalid),
+            (200, r#"{"models":[]}"#, invalid),
+            (200, &wrong_type, invalid),
+        ];
+        for (status, body, expected) in cases {
+            let server = models_server(status, body).await;
+            let error = list_models(&format!("{}/v1", server.uri()), Some(KEY), None)
+                .await
+                .unwrap_err();
+            assert!(expected(&error), "{status} {body}: {error:?}");
+            let shown = format!("{error} {error:?}");
+            assert!(!shown.contains("0123456789"), "{shown}");
+        }
+    }
+
+    #[tokio::test]
+    async fn list_models_reports_network_and_url_errors_without_the_key() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let down = format!("http://usuario:{KEY}@127.0.0.1:{port}/v1?api-key={KEY}");
+        let network = list_models(&down, Some(KEY), None).await.unwrap_err();
+        assert!(matches!(network, ProviderError::Network(_)), "{network:?}");
+        let bad_url = list_models(KEY, Some(KEY), None).await.unwrap_err();
+        assert!(matches!(bad_url, ProviderError::Config(_)), "{bad_url:?}");
+        let shown = format!("{network} {network:?} {bad_url} {bad_url:?}");
         assert!(!shown.contains("0123456789"), "{shown}");
     }
 

@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod accounts;
 pub mod config;
 pub mod error;
 pub mod history;
@@ -14,6 +15,10 @@ pub mod secrets;
 
 mod paths;
 
+pub use accounts::{
+    ProviderAccount, ProviderAccounts, activate_account, add_account, next_account_id,
+    recover_accounts, remove_account, rename_account,
+};
 pub use config::{
     AppConfig, ConfigValue, ConfigWarning, DEFAULT_TEXT_SIZE, DEFAULT_UI_SCALE, LoadedConfig,
     OcrEngine, Shortcuts, TEXT_SIZES, ThemeMode, UI_SCALES, UiLanguage,

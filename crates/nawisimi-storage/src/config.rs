@@ -4,7 +4,7 @@
 //! no conoce) no impide cargar el resto. Ese campo toma su valor por defecto y el problema se
 //! devuelve como [`ConfigWarning`] para que la app lo registre. Este crate no depende de `tracing`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use crate::StorageError;
+use crate::accounts::{ProviderAccount, ProviderAccounts, account_name};
 use crate::paths::app_dir;
 
 const FILE_NAME: &str = "config.toml";
@@ -96,6 +97,10 @@ pub struct AppConfig {
     /// `Secret` del esquema nunca llegan aquí (ver `secrets::save_settings`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_settings: BTreeMap<String, BTreeMap<String, ConfigValue>>,
+    /// Cuentas por servicio y cuál está en uso (decisión 0016). Los valores de cada cuenta van en
+    /// `provider_settings`, bajo su id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_accounts: BTreeMap<String, ProviderAccounts>,
 }
 
 /// A mano: el `proxy` puede llevar usuario y clave, y un valor de proveedor podría ser un secreto
@@ -118,6 +123,7 @@ impl fmt::Debug for AppConfig {
             .field("text_size", &self.text_size)
             .field("ocr_engine", &self.ocr_engine)
             .field("provider_settings", &self.provider_settings)
+            .field("provider_accounts", &self.provider_accounts)
             .finish()
     }
 }
@@ -142,6 +148,7 @@ impl Default for AppConfig {
             text_size: DEFAULT_TEXT_SIZE,
             ocr_engine: OcrEngine::default(),
             provider_settings: BTreeMap::new(),
+            provider_accounts: BTreeMap::new(),
         }
     }
 }
@@ -509,6 +516,19 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
         None => BTreeMap::new(),
     };
 
+    let provider_accounts = match table.remove("provider_accounts") {
+        Some(Value::Table(services)) => parse_provider_accounts(services, warnings),
+        Some(_) => {
+            warn(
+                warnings,
+                "provider_accounts",
+                "debe ser una tabla; se ignora",
+            );
+            BTreeMap::new()
+        }
+        None => BTreeMap::new(),
+    };
+
     warn_unknown_keys(table, "", warnings);
 
     // Un proxy vacío es lo mismo que no tener proxy.
@@ -551,6 +571,7 @@ fn parse_config(mut table: Table, warnings: &mut Vec<ConfigWarning>) -> AppConfi
         text_size: valid_text_size(text_size, defaults.text_size, warnings),
         ocr_engine: ocr_engine.unwrap_or(defaults.ocr_engine),
         provider_settings,
+        provider_accounts,
     }
 }
 
@@ -675,6 +696,125 @@ fn parse_provider_settings(
     result
 }
 
+/// Los avisos señalan cada cuenta por su posición y no por su id: el id es un valor del archivo.
+fn parse_provider_accounts(
+    services: Table,
+    warnings: &mut Vec<ConfigWarning>,
+) -> BTreeMap<String, ProviderAccounts> {
+    let mut result = BTreeMap::new();
+    // De todos los servicios: dos cuentas con el mismo id compartirían valores y claves.
+    let mut used_ids = BTreeSet::new();
+    for (service_id, section) in services {
+        let path = format!("provider_accounts.{service_id}");
+        if !is_valid_provider_id(&service_id) {
+            warn(
+                warnings,
+                &path,
+                "el id del servicio no es kebab-case; se ignora",
+            );
+            continue;
+        }
+        let Value::Table(mut section) = section else {
+            warn(warnings, &path, "debe ser una tabla; se ignora");
+            continue;
+        };
+        let active: Option<String> =
+            take(&mut section, "active", &format!("{path}.active"), warnings);
+        let entries = match section.remove("accounts") {
+            Some(Value::Array(entries)) => entries,
+            Some(_) => {
+                warn(
+                    warnings,
+                    &format!("{path}.accounts"),
+                    "debe ser una lista; se ignora",
+                );
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        warn_unknown_keys(section, &path, warnings);
+
+        let mut accounts = Vec::new();
+        for (index, entry) in entries.into_iter().enumerate() {
+            let entry_path = format!("{path}.accounts[{index}]");
+            let Some(account) = parse_account(entry, &entry_path, warnings) else {
+                continue;
+            };
+            if used_ids.insert(account.id.clone()) {
+                accounts.push(account);
+            } else {
+                warn(
+                    warnings,
+                    &format!("{entry_path}.id"),
+                    "otra cuenta ya usa este id; se ignora",
+                );
+            }
+        }
+        let Some(first) = accounts.first() else {
+            warn(warnings, &path, "no tiene cuentas válidas; se ignora");
+            continue;
+        };
+        let active = match active {
+            Some(id) if accounts.iter().any(|account| account.id == id) => id,
+            Some(_) => {
+                warn(
+                    warnings,
+                    &format!("{path}.active"),
+                    "no es ninguna de las cuentas; se usa la primera",
+                );
+                first.id.clone()
+            }
+            None => first.id.clone(),
+        };
+        result.insert(service_id, ProviderAccounts { active, accounts });
+    }
+    result
+}
+
+fn parse_account(
+    entry: Value,
+    path: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<ProviderAccount> {
+    let Value::Table(mut fields) = entry else {
+        warn(warnings, path, "debe ser una tabla; se ignora");
+        return None;
+    };
+    let id = match fields.remove("id") {
+        Some(Value::String(id)) if is_valid_provider_id(&id) => id,
+        _ => {
+            warn(
+                warnings,
+                &format!("{path}.id"),
+                "falta el id o no es kebab-case; se ignora la cuenta",
+            );
+            return None;
+        }
+    };
+    // Un nombre o una plantilla inválidos no descartan la cuenta: su clave quedaría guardada sin
+    // forma de borrarla desde la app.
+    let mut text = |key: &str| match fields.remove(key) {
+        None => None,
+        Some(Value::String(text)) => Some(text),
+        Some(_) => {
+            warn(
+                warnings,
+                &format!("{path}.{key}"),
+                "debe ser texto; se ignora",
+            );
+            None
+        }
+    };
+    let name = text("name").unwrap_or_default();
+    let template = text("template");
+    warn_unknown_keys(fields, path, warnings);
+    Some(ProviderAccount {
+        name: account_name(&id, &name),
+        id,
+        template,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -702,6 +842,17 @@ mod tests {
             text_size: 20,
             ocr_engine: OcrEngine::Paddle,
             provider_settings: BTreeMap::new(),
+            provider_accounts: BTreeMap::from([(
+                "openai-compat".into(),
+                ProviderAccounts {
+                    active: "openai-compat".into(),
+                    accounts: vec![ProviderAccount {
+                        id: "openai-compat".into(),
+                        name: "Local".into(),
+                        template: None,
+                    }],
+                },
+            )]),
         };
         config.provider_settings.insert(
             "openai-compat".into(),
