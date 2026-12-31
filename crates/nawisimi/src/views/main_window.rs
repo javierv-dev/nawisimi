@@ -1648,7 +1648,7 @@ fn friendly_error(provider: &str, error: &ProviderError) -> String {
     match error {
         ProviderError::Api { status, message } if is_unavailable(*status, message) => {
             // Solo este servicio deja elegir el modelo.
-            if provider == "openai-compat" {
+            let text = if provider == registry::ACCOUNTS_SERVICE.id {
                 tr_args(
                     "El modelo no está disponible en este momento (error {}). Prueba de nuevo o elige otro en la configuración del servicio.",
                     &[status],
@@ -1658,8 +1658,19 @@ fn friendly_error(provider: &str, error: &ProviderError) -> String {
                     "El servicio no está disponible en este momento (error {}). Prueba de nuevo en unos minutos.",
                     &[status],
                 )
-            }
+            };
+            with_reason(text, message)
         }
+        ProviderError::Api {
+            status: status @ 402,
+            message,
+        } if provider == registry::ACCOUNTS_SERVICE.id => with_reason(
+            tr_args(
+                "Falta saldo para usar este modelo (error {}). Elige uno gratuito o recarga tu cuenta en el proveedor.",
+                &[status],
+            ),
+            message,
+        ),
         ProviderError::Network(_) => {
             tr("No hay conexión con el servicio. Revisa tu red o el proxy.")
         }
@@ -1676,13 +1687,10 @@ fn friendly_error(provider: &str, error: &ProviderError) -> String {
                 &[&i18n::capitalize(&detail)],
             )
         }
-        ProviderError::Api { status, message } => {
-            let message: String = message.chars().take(200).collect();
-            tr_args(
-                "El servicio respondió {}: {}",
-                &[status, &i18n::provider_detail(&message)],
-            )
-        }
+        ProviderError::Api { status, message } => tr_args(
+            "El servicio respondió {}: {}",
+            &[status, &i18n::provider_detail(message)],
+        ),
         other => i18n::error_text(other),
     }
 }
@@ -1692,7 +1700,19 @@ fn friendly_error(provider: &str, error: &ProviderError) -> String {
 /// un 400 el problema es la petición. Los demás errores conservan su mensaje porque puede ser útil
 /// (Ollama explica en un 500 que falta memoria).
 fn is_unavailable(status: u16, message: &str) -> bool {
-    matches!(status, 502..=504) || (status != 400 && message.trim() == "Provider returned error")
+    matches!(status, 502..=504) || (status != 400 && message.trim() == GENERIC_REASON)
+}
+
+const GENERIC_REASON: &str = "Provider returned error";
+
+/// Agrega a `text` el motivo que dio el servicio, tal como lo escribió, si dice algo útil: no el
+/// aviso genérico de OpenRouter ni un cuerpo sin mensaje (la página HTML de un proxy, un JSON).
+fn with_reason(text: String, reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() || reason == GENERIC_REASON || reason.starts_with(['<', '{', '[']) {
+        return text;
+    }
+    format!("{text}\n{}", tr_args("Motivo: {}", &[&reason]))
 }
 
 #[cfg(test)]
@@ -1780,6 +1800,46 @@ mod tests {
             "Falta la API key. Complétalo en la configuración del servicio."
         );
         assert!(friendly_error("deepl", &ProviderError::Auth).contains("API key"));
+    }
+
+    #[test]
+    fn unavailable_and_unpaid_models_show_the_reason_given_by_the_service() {
+        let show = |provider: &str, status, message: &str| {
+            let message = message.to_owned();
+            friendly_error(provider, &ProviderError::Api { status, message })
+        };
+        let down = show(
+            "openai-compat",
+            502,
+            "Free models are unavailable right now",
+        );
+        assert!(down.starts_with("El modelo no está disponible"), "{down}");
+        assert!(
+            down.ends_with("\nMotivo: Free models are unavailable right now"),
+            "{down}"
+        );
+
+        let unpaid = show("openai-compat", 402, "Model calls need prepaid credit.");
+        assert!(unpaid.starts_with("Falta saldo"), "{unpaid}");
+        assert!(
+            unpaid.ends_with("\nMotivo: Model calls need prepaid credit."),
+            "{unpaid}"
+        );
+
+        // Sin un motivo legible queda solo el aviso.
+        for message in [
+            "",
+            "Provider returned error",
+            "<html>Bad Gateway</html>",
+            "{\"a\":1}",
+        ] {
+            for status in [402, 502] {
+                let text = show("openai-compat", status, message);
+                assert!(!text.contains("Motivo"), "{text}");
+            }
+        }
+        // DeepL no tiene modelos que elegir.
+        assert!(!show("deepl", 402, "x").contains("modelo"));
     }
 
     #[test]

@@ -958,6 +958,12 @@ msgstr "the PaddleOCR engine did not start; it will be tried again in a few minu
 msgid "El modelo no está disponible en este momento (error {}). Prueba de nuevo o elige otro en la configuración del servicio."
 msgstr "The model is not available right now (error {}). Try again or choose another one in the service settings."
 
+msgid "Falta saldo para usar este modelo (error {}). Elige uno gratuito o recarga tu cuenta en el proveedor."
+msgstr "This model needs credit (error {}). Choose a free one or add credit to your account with the provider."
+
+msgid "Motivo: {}"
+msgstr "Reason: {}"
+
 msgid "El servicio no está disponible en este momento (error {}). Prueba de nuevo en unos minutos."
 msgstr "The service is not available right now (error {}). Try again in a few minutes."
 

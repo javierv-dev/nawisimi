@@ -451,7 +451,8 @@ fn api_error(status: u16, message: &str, secrets: &[&str]) -> ProviderError {
         429 => ProviderError::RateLimited,
         _ => ProviderError::Api {
             status,
-            message: safe_excerpt(message, secrets, 200),
+            // Más largo que los demás: aquí el servicio suele explicar cómo resolverlo.
+            message: safe_excerpt(message, secrets, 400),
         },
     }
 }
