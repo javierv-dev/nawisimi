@@ -20,6 +20,8 @@ export global Theme {
     out property <color> card: dark ? #2a2a2a : #ffffff;
     out property <color> card-hover: dark ? #323232 : #f7f7f7;
     out property <color> border: dark ? #3a3a3a : #e3e3e3;
+    // Borde de los botones: `border` apenas se distingue del fondo de la ventana.
+    out property <color> button-border: dark ? #5c5c5c : #bdbdbd;
     out property <color> text: dark ? #f2f2f2 : #1b1b1b;
     out property <color> muted: dark ? #b8b8b8 : #555555;
     out property <color> subtle: dark ? #ffffff14 : #0000000d;
@@ -152,18 +154,21 @@ export component PrimaryButton inherits ButtonSurface {
     }
 }
 
-// Botón secundario: borde fino y fondo transparente. `danger` lo pinta con el color de error
-// (borrar, quitar claves).
+// Botón secundario: borde fino y fondo de tarjeta. `danger` lo pinta con el color de error (borrar,
+// quitar claves) y `highlighted`, con el de acento.
 export component SecondaryButton inherits ButtonSurface {
     in property <string> text;
     in property <string> glyph;
     in property <bool> danger;
+    in property <bool> highlighted;
+    private property <color> tone: danger ? Theme.error : highlighted ? Theme.accent : Theme.text;
     height: 30px;
     min-width: 80px;
     border-radius: 7px;
     rest-border-width: 1px;
-    rest-border-color: danger ? Theme.error.transparentize(50%) : Theme.border;
-    background: self.has-hover ? (danger ? Theme.error-soft : Theme.subtle) : transparent;
+    rest-border-color: danger || highlighted ? root.tone.transparentize(40%) : Theme.button-border;
+    background: !self.has-hover ? Theme.card
+        : danger ? Theme.error-soft : highlighted ? Theme.accent-soft : Theme.subtle;
     opacity: self.enabled ? 1 : 0.5;
     accessible-label: text;
     HorizontalLayout {
@@ -174,12 +179,13 @@ export component SecondaryButton inherits ButtonSurface {
         if root.glyph != "": Glyph {
             text: root.glyph;
             font-size: 12px;
-            color: root.danger ? Theme.error : Theme.text;
+            color: root.tone;
         }
         Text {
             text: root.text;
-            color: root.danger ? Theme.error : Theme.text;
+            color: root.tone;
             font-size: 13px;
+            font-weight: root.highlighted ? 600 : 400;
             vertical-alignment: center;
         }
     }
