@@ -67,7 +67,7 @@ nawisimi/
 │       ├── THIRD-PARTY-NOTICES.md   # licencias de oar-ocr, los modelos, ONNX Runtime y la CRT
 │       └── src/                     # main.rs (bucle del proceso), recognizer.rs, layout.rs, image_prep.rs
 ├── packaging/
-│   └── msix/                        # manifiesto e íconos del paquete de Microsoft Store (decisión 0015)
+│   └── msix/                        # manifiesto, íconos y pack.ps1 del paquete de Microsoft Store (decisión 0015)
 ├── docs/
 │   ├── arquitectura.md              # este archivo
 │   ├── nomenclatura.md              # nombres, idioma y escritura
@@ -338,6 +338,8 @@ El mismo código, compilado con `--no-default-features` y empaquetado como MSIX 
 
 - **Al compilar** (`registry::HAS_UNOFFICIAL`): sin servicios no oficiales. El aviso de «sin servicios» pide configurar una API key, y «Acerca de» no menciona esos servicios.
 - **Al ejecutar** (`package::is_packaged`): `updates.rs` no hace nada y se oculta «Actualizar automáticamente», porque actualiza la Store. `autostart.rs` usa la tarea de inicio del paquete (`StartupTask`) en vez de la clave `Run`. Si el usuario la bloqueó en el Administrador de tareas, solo él puede habilitarla; Configuración lo explica.
+
+`packaging/msix/pack.ps1` arma el paquete: rechaza un ejecutable con servicios no oficiales, copia el motor con `install-engine.ps1` y calcula la versión del paquete. Lo ejecuta `.github/workflows/store.yml`, aparte de `release.yml`, y deja el `.msix` sin firmar como artefacto.
 
 ## Datos en disco
 

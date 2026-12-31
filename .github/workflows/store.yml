@@ -1,0 +1,65 @@
+# Arma el paquete de la edición de Microsoft Store (decisión 0015) con cada tag `vX.Y.Z` o a mano.
+# Es independiente de release.yml: si falla, la edición de GitHub se publica igual.
+# El .msix queda como artefacto y se sube a Partner Center a mano. No va a GitHub Releases: está sin
+# firmar y Windows no lo instala; lo firma Microsoft al publicarlo.
+name: Store
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Por una variable de entorno: así el nombre del tag nunca se interpreta como código.
+  REF_NAME: ${{ github.ref_name }}
+
+jobs:
+  package:
+    # Las prerelease (v1.0.0-beta.1) no se publican en la Store.
+    if: github.ref_type != 'tag' || !contains(github.ref_name, '-')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: El tag coincide con Cargo.toml
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $cargo = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'nawisimi' | ForEach-Object version
+          if ("v$cargo" -ne $env:REF_NAME) { throw "El tag es $env:REF_NAME y Cargo.toml dice $cargo." }
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compila sin servicios no oficiales
+        run: cargo build --release --locked -p nawisimi --no-default-features
+
+      - name: Compila el motor PaddleOCR
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target-ocr
+        run: |
+          ./engines/nawisimi-ocr/run-cargo.ps1 build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw "El motor no compiló ($LASTEXITCODE)" }
+
+      # Versión fija y verificada: la herramienta está en vista previa y puede cambiar.
+      - uses: microsoft/setup-WinAppCli@v0.3.0
+        with:
+          version: v0.9.0
+          sha256: 6532dd5f90eadc348f9a781dd181ef12a5ccb090e561497c6b754d30ba235915
+
+      - name: Empaqueta
+        shell: pwsh
+        run: ./packaging/msix/pack.ps1 -Executable target\release\nawisimi.exe -Engine target-ocr\release\nawisimi-ocr.exe
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nawisimi-store
+          path: target/msix/*.msix
+          if-no-files-found: error

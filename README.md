@@ -10,6 +10,19 @@ El nombre une dos palabras del quechua: *ñawi* (ojo) y *simi* (boca, lengua).
 
 En desarrollo, con versiones de prueba en [Releases](https://github.com/javierv-dev/nawisimi/releases): descarga `nawisimi-stable-Setup.exe`. Hasta la versión 0.2.0 se llamó *tikray*; si la tienes instalada, desinstálala antes ([decisión 0012](docs/decisiones/0012-cambio-de-nombre.md)).
 
+### Ediciones
+
+| | GitHub | Microsoft Store (en preparación) |
+| --- | --- | --- |
+| Traducción | Google web, Microsoft Edge, DeepL y servicios compatibles con OpenAI | DeepL y servicios compatibles con OpenAI, con tu propia clave de API |
+| Voz | Edge y Windows | Windows |
+| Actualizaciones | Las busca nawisimi | Microsoft Store |
+| Aviso de SmartScreen al instalar | Sí, no tiene firma | No, la firma Microsoft |
+
+Conviene instalar solo una. Si usas las dos, solo una puede estar abierta y la de la Store usa la configuración y el historial que ya existan. Al desinstalar la de la Store se borran la configuración y el historial que ella creó ([decisión 0015](docs/decisiones/0015-edicion-microsoft-store.md)).
+
+Qué datos se guardan y cuáles se envían: [política de privacidad](docs/privacidad.md).
+
 ## Requisitos
 
 - Windows 11. Windows 10 debería funcionar, pero no se prueba.
@@ -61,6 +74,23 @@ Con `cargo run` (debug) se usa `-Destination target\debug`, o se apunta la varia
 3. Súbelo: `git push origin vX.Y.Z`.
 
 `.github/workflows/release.yml` compila, empaqueta con [Velopack](https://velopack.io) y publica el release en GitHub; falla si el tag y `Cargo.toml` no coinciden. Las instalaciones existentes descargan la versión nueva y la instalan al cerrar nawisimi ([decisión 0009](docs/decisiones/0009-actualizaciones-con-velopack.md)).
+
+### En Microsoft Store
+
+El mismo tag lanza `.github/workflows/store.yml`, que también se puede ejecutar a mano. Arma el paquete sin firmar y lo deja como artefacto `nawisimi-store`:
+
+1. Descarga el artefacto: `gh run download <id> -n nawisimi-store`.
+2. En [Partner Center](https://partner.microsoft.com/dashboard/products/9NFMDPQJH0MG/overview), crea un envío, sube el `.msix` y publícalo. Microsoft lo revisa y lo firma.
+
+El paquete lleva otra versión, porque la Store no admite que empiece por 0: se suma 1 al primer número y se añade un 0 al final (0.4.3 → 1.4.3.0). Las prerelease no se empaquetan.
+
+Para armarlo en tu equipo hace falta [WinApp CLI](https://github.com/microsoft/winappCli) (`winget install Microsoft.WinAppCli`):
+
+```powershell
+cargo build --release --locked -p nawisimi --no-default-features
+.\engines\nawisimi-ocr\run-cargo.ps1 build --release --locked
+.\packaging\msix\pack.ps1 -Executable target\release\nawisimi.exe
+```
 
 ## Documentación
 
