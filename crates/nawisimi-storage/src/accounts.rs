@@ -230,14 +230,11 @@ pub fn recover_accounts(
         .filter_map(|id| account_number(service_id, id))
         .collect();
     numbered.sort_unstable();
-    let mut has_base = config.provider_settings.contains_key(service_id);
-    // Una clave sin sección solo cuenta si no hay lista: con ella, sería de una cuenta eliminada.
-    if config.accounts(service_id).is_empty() {
-        for field in schema.fields.iter().filter(|f| f.kind == FieldKind::Secret) {
-            has_base = has_base || store.get(service_id, field.key)?.is_some();
-        }
-    }
-    let candidates = has_base
+    // Una clave sin sección no alcanza para recuperar la cuenta: sin la URL con la que se guardó,
+    // el esquema pondría la de por defecto y la clave se enviaría a otro servidor.
+    let candidates = config
+        .provider_settings
+        .contains_key(service_id)
         .then(|| service_id.to_owned())
         .into_iter()
         .chain(numbered.iter().map(|n| format!("{service_id}-{n}")));
@@ -687,16 +684,14 @@ accounts = [
     }
 
     #[test]
-    fn migration_also_happens_with_only_a_secret_and_not_with_nothing() {
+    fn a_key_without_its_section_is_not_an_account() {
         let store = MemorySecretStore::new();
         let mut config = AppConfig::default();
+        store.set(SERVICE, "api_key", "sk-vieja").unwrap();
         assert!(!migrate(&mut config, &store));
         assert_eq!(config, AppConfig::default());
-
-        store.set(SERVICE, "api_key", "sk-vieja").unwrap();
-        assert!(migrate(&mut config, &store));
-        assert_eq!(ids(&config), [SERVICE]);
-        assert_eq!(config.accounts(SERVICE)[0].name, "Sin URL");
+        // Tampoco se borra: el archivo podría restaurarse de una copia.
+        assert_eq!(store.len(), 1);
     }
 
     #[test]

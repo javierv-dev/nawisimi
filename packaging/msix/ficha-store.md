@@ -87,7 +87,7 @@ Van en Additional Testing Information. Las claves se escriben solo ahí, en Cred
 >
 > To test the generative AI service:
 > 1. Settings > Services > OpenAI-compatible.
-> 2. Enter AI Base URL, AI Model and AI API key from the Credentials section, enable the service and save.
+> 2. Choose the Custom template (if accounts are already listed, click Add account first). Enter AI Base URL, AI Model and AI API key from the Credentials section, save and enable the service.
 > 3. Translate a sentence as above. To report inappropriate AI content: right-click the tray icon > About > Report a problem or inappropriate content.
 >
 > Shortcuts: Alt+Shift+T translates the selected text. Alt+Shift+O recognizes and translates a screen area.

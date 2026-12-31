@@ -10,6 +10,7 @@ use super::langs::{lang_name, lang_position, langs_in_order};
 use nawisimi_core::{Lang, Orchestrator, ProviderError, TranslateEvent, TranslateRequest, Update};
 use nawisimi_platform_windows::clipboard;
 use nawisimi_platform_windows::popup::{self, Rect};
+use nawisimi_storage::ProviderAccount;
 use slint::winit_030::{
     EventResult, WinitWindowAccessor,
     winit::event::{ElementState, WindowEvent},
@@ -22,13 +23,18 @@ use slint::{
 use super::{Fit, scale};
 use crate::app::{self, BrokenProvider};
 use crate::i18n::{self, tr, tr_args};
-use crate::ui::{CardData, CardState};
+use crate::ui::{CardData, CardMenuRow, CardState};
 use crate::{MainWindow, Notice, registry, views};
 
 /// Primera entrada de la lista de origen: deja que la app detecte el idioma.
 fn auto_label() -> String {
     tr("Detectar idioma")
 }
+
+/// Íconos del menú ⋯: los de `Icons` en theme.slint.
+const RETRY_GLYPH: &str = "\u{E72C}";
+const SETTINGS_GLYPH: &str = "\u{E713}";
+const CHECK_GLYPH: &str = "\u{E73E}";
 
 /// Largo máximo de la vista previa de una tarjeta colapsada (Slint recorta lo que no cabe).
 const PREVIEW_CHARS: usize = 200;
@@ -109,6 +115,17 @@ struct State {
     source: Option<Lang>,
     speaking: Option<Speaking>,
     speak_token: u64,
+    /// Tarjeta del menú ⋯ abierto y qué hace cada una de sus filas.
+    card_menu: Option<(usize, Vec<CardAction>)>,
+}
+
+/// Lo que hace una fila del menú ⋯ de una tarjeta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CardAction {
+    Retry,
+    Configure,
+    /// Pasar el servicio a la cuenta con este id.
+    UseAccount(String),
 }
 
 pub struct MainWindowView {
@@ -187,6 +204,9 @@ impl MainWindowView {
         bind!(&view, on_card_retry_clicked, |v, index| v.retry(index));
         bind!(&view, on_card_configure_clicked, |v, index| v
             .configure(index));
+        bind!(&view, on_card_menu_opening, |v, index| v
+            .fill_card_menu(index));
+        bind!(&view, on_card_menu_picked, |v, row| v.pick_card_menu(row));
         bind!(&view, on_window_height_changed, |v| if v.is_visible() {
             v.place_centered();
         });
@@ -834,6 +854,8 @@ impl MainWindowView {
             run_id
         };
         self.update_row(index, |row| {
+            // Pudo cambiar la cuenta en uso desde la traducción anterior.
+            row.name = service_name(provider_id, row.name.as_str()).into();
             row.state = CardState::Streaming;
             row.slow = false;
             set_body(row, "");
@@ -1065,6 +1087,76 @@ impl MainWindowView {
         };
         self.hide();
         views::settings::open_at_provider(row.id.as_str());
+    }
+
+    // --- Menú ⋯ de una tarjeta ------------------------------------------------------------
+
+    fn fill_card_menu(&self, index: i32) {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        let Some(card) = self.cards.row_data(index) else {
+            return;
+        };
+        let config = app::core().config();
+        let (rows, actions) = card_menu(
+            card.state,
+            config.accounts(card.id.as_str()),
+            config.storage_id(card.id.as_str()),
+        );
+        self.state.borrow_mut().card_menu = Some((index, actions));
+        self.ui.set_card_menu(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn pick_card_menu(self: &Rc<Self>, row: i32) {
+        let menu = self.state.borrow_mut().card_menu.take();
+        let Some((index, actions)) = menu else {
+            return;
+        };
+        let action = usize::try_from(row).ok().and_then(|row| actions.get(row));
+        let card = i32::try_from(index).unwrap_or(-1);
+        match action {
+            Some(CardAction::Retry) => self.retry(card),
+            Some(CardAction::Configure) => self.configure(card),
+            Some(CardAction::UseAccount(account_id)) => self.use_account(index, account_id),
+            None => {}
+        }
+    }
+
+    /// Pasa el servicio de la tarjeta a otra cuenta y repite con ella lo que ya se había traducido.
+    fn use_account(self: &Rc<Self>, index: usize, account_id: &str) {
+        let Some(card) = self.cards.row_data(index) else {
+            return;
+        };
+        let core = app::core();
+        if core.config().storage_id(card.id.as_str()) == account_id {
+            return;
+        }
+        if let Err(error) = core.activate_account(card.id.as_str(), account_id) {
+            tracing::error!("no se pudo cambiar de cuenta: {error:#}");
+            self.ui
+                .set_status_text(tr("No se pudo cambiar de cuenta.").into());
+            return;
+        }
+        views::settings::accounts_changed();
+        let (was_translated, is_finished) = {
+            let state = self.state.borrow();
+            let run = state.runs.get(index);
+            (
+                state.request.is_some(),
+                run.is_some_and(|run| run.outcome.is_some()),
+            )
+        };
+        // Rehace las tarjetas si la cuenta nueva no se pudo crear, o si la anterior no se podía.
+        self.on_config_changed();
+        let kept_cards = self.state.borrow().request.is_some();
+        if kept_cards && is_finished {
+            // Solo esta tarjeta: los demás servicios no gastan otra petición.
+            self.retry(i32::try_from(index).unwrap_or(-1));
+        } else if was_translated && !self.ui.get_source_text().trim().is_empty() {
+            // La petición en curso usa la cuenta anterior y no se puede cortar sola.
+            self.translate();
+        }
     }
 
     // --- Copiar ---------------------------------------------------------------------------
@@ -1391,9 +1483,8 @@ pub fn config_changed() {
 
 /// Tarjeta de un servicio activo, sin texto todavía.
 fn service_card(id: &'static str, fallback_name: &str, state: CardState) -> CardData {
-    let name =
-        registry::find_translate(id).map_or(fallback_name, |descriptor| descriptor.display_name);
-    let (badge, color) = badge_for(id, name);
+    let name = service_name(id, fallback_name);
+    let (badge, color) = badge_for(id, &name);
     CardData {
         id: id.into(),
         name: name.into(),
@@ -1402,6 +1493,53 @@ fn service_card(id: &'static str, fallback_name: &str, state: CardState) -> Card
         state,
         ..CardData::default()
     }
+}
+
+/// Nombre de la tarjeta de un servicio: el de la cuenta en uso, si tiene cuentas.
+fn service_name(id: &str, fallback_name: &str) -> String {
+    match app::core().config().active_account(id) {
+        Some(account) => account.name.clone(),
+        None => registry::find_translate(id)
+            .map_or(fallback_name, |descriptor| descriptor.display_name)
+            .to_owned(),
+    }
+}
+
+/// Filas del menú ⋯ de una tarjeta y lo que hace cada una. Las cuentas solo se ofrecen si hay otra
+/// a la que cambiar.
+fn card_menu(
+    state: CardState,
+    accounts: &[ProviderAccount],
+    active: &str,
+) -> (Vec<CardMenuRow>, Vec<CardAction>) {
+    let action = |text: String, glyph: &str| CardMenuRow {
+        text: text.into(),
+        glyph: glyph.into(),
+        ..CardMenuRow::default()
+    };
+    let mut rows = Vec::new();
+    let mut actions = Vec::new();
+    // Mientras la tarjeta traduce, la petición en curso seguiría viva; sin traducción no hay nada
+    // que repetir.
+    if matches!(state, CardState::Done | CardState::Failed) {
+        rows.push(action(tr("Reintentar"), RETRY_GLYPH));
+        actions.push(CardAction::Retry);
+    }
+    rows.push(action(tr("Configurar"), SETTINGS_GLYPH));
+    actions.push(CardAction::Configure);
+    if accounts.len() > 1 {
+        for account in accounts {
+            let selected = account.id == active;
+            rows.push(CardMenuRow {
+                text: account.name.as_str().into(),
+                glyph: if selected { CHECK_GLYPH } else { "" }.into(),
+                selected,
+                selectable: true,
+            });
+            actions.push(CardAction::UseAccount(account.id.clone()));
+        }
+    }
+    (rows, actions)
 }
 
 /// Tamaño en píxeles de una ventana de `width` × `height` píxeles lógicos con la escala `scale`.
@@ -1466,6 +1604,7 @@ fn broken_card(broken: &BrokenProvider) -> CardData {
         state: CardState::Broken,
         preview: preview_of(&message).into(),
         body: message.into(),
+        can_switch: app::core().config().accounts(&broken.id).len() > 1,
         ..CardData::default()
     }
 }
@@ -1717,5 +1856,39 @@ mod tests {
     fn unknown_services_get_their_initial() {
         assert_eq!(badge_for("otro", "Yandex").0, "Y");
         assert_eq!(badge_for("openai-compat", "GPT").0, "AI");
+    }
+
+    #[test]
+    fn the_card_menu_offers_accounts_only_when_there_is_another_one() {
+        let account = |id: &str, name: &str| ProviderAccount {
+            id: id.into(),
+            name: name.into(),
+            template: None,
+        };
+        let accounts = [account("a", "Uno"), account("a-2", "Dos")];
+        let actions = |state, accounts: &[ProviderAccount]| card_menu(state, accounts, "a-2").1;
+        assert_eq!(actions(CardState::Idle, &[]), [CardAction::Configure]);
+        assert_eq!(
+            actions(CardState::Done, &accounts[..1]),
+            [CardAction::Retry, CardAction::Configure]
+        );
+        // Sin conexión con el servicio también se puede cambiar de cuenta.
+        let (rows, actions) = card_menu(CardState::Broken, &accounts, "a-2");
+        assert_eq!(
+            actions,
+            [
+                CardAction::Configure,
+                CardAction::UseAccount("a".into()),
+                CardAction::UseAccount("a-2".into())
+            ]
+        );
+        let shown: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|row| (row.text.as_str(), row.selected))
+            .collect();
+        assert_eq!(
+            shown,
+            [("Configurar", false), ("Uno", false), ("Dos", true)]
+        );
     }
 }

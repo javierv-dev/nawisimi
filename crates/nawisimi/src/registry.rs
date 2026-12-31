@@ -37,6 +37,10 @@ pub const WINDOWS_SPEECH: ProviderDescriptor<dyn TtsProvider> = ProviderDescript
     build: |_| Ok(Arc::new(WindowsSpeech::new())),
 };
 
+/// El único servicio que admite varias cuentas (decisión 0016).
+pub const ACCOUNTS_SERVICE: ProviderDescriptor<dyn TranslateProvider> =
+    nawisimi_providers::openai_compat::DESCRIPTOR;
+
 pub fn find_translate(id: &str) -> Option<ProviderDescriptor<dyn TranslateProvider>> {
     translate_descriptors()
         .into_iter()

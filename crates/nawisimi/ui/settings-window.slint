@@ -1,4 +1,4 @@
-import { ComboBox, LineEdit, Switch, ScrollView, Palette, TextEdit } from "std-widgets.slint";
+import { ComboBox, LineEdit, ListView, Switch, ScrollView, Palette, TextEdit } from "std-widgets.slint";
 import { Theme, Icons, Glyph, ButtonSurface, IconButton, PrimaryButton, SecondaryButton } from "theme.slint";
 
 // Un servicio de traducción: un subítem de «Servicios» en la barra lateral.
@@ -17,6 +17,8 @@ export enum FormFieldKind { text, secret, select, number, toggle, multiline }
 
 // Un campo del formulario de un servicio, generado desde su `SettingsSchema`.
 export struct FormFieldRow {
+    // Clave del campo en el esquema.
+    key: string,
     kind: FormFieldKind,
     label: string,
     required: bool,
@@ -37,6 +39,32 @@ export struct ShortcutRow {
     text: string,
     error: string,
 }
+
+// Una cuenta guardada del servicio compatible con OpenAI (decisión 0016).
+export struct AccountRow {
+    name: string,
+    // Vacío si todavía no tiene.
+    model: string,
+    // La que se usa para traducir.
+    active: bool,
+    // La que muestra el formulario.
+    selected: bool,
+}
+
+// Plantilla de un proveedor con la que se puede crear una cuenta.
+export struct TemplateRow {
+    name: string,
+    note: string,
+}
+
+// El campo «Nombre de la cuenta».
+export struct AccountNameRow {
+    text: string,
+    error: string,
+}
+
+// Estado de «Buscar modelos».
+export enum ModelSearch { closed, loading, failed, done }
 
 component SectionTitle inherits Text {
     font-size: 18px;
@@ -403,6 +431,332 @@ component ServiceControls inherits HorizontalLayout {
     }
 }
 
+// Una cuenta de la lista: nombre, modelo y la marca de la que está en uso.
+component AccountItem inherits ButtonSurface {
+    in property <AccountRow> account;
+    height: 44px;
+    border-radius: 8px;
+    rest-border-width: 1px;
+    rest-border-color: account.selected ? Theme.accent : Theme.border;
+    background: account.selected ? Theme.accent-soft : self.has-hover ? Theme.card-hover : Theme.card;
+    accessible-label: account.name;
+    accessible-description: account.active ? @tr("En uso. {}", account.model) : account.model;
+    accessible-item-selectable: true;
+    accessible-item-selected: account.selected;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.account.name;
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: root.account.model != "" ? root.account.model : @tr("Sin modelo");
+                font-size: 11px;
+                color: Theme.muted;
+                overflow: elide;
+            }
+        }
+        if root.account.active: Text {
+            text: @tr("En uso");
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.accent;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component TemplateItem inherits ButtonSurface {
+    in property <TemplateRow> item;
+    border-radius: 8px;
+    rest-border-width: 1px;
+    rest-border-color: Theme.border;
+    background: self.has-hover ? Theme.card-hover : Theme.card;
+    accessible-label: item.name;
+    accessible-description: item.note;
+    VerticalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 2px;
+        Text {
+            text: root.item.name;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text;
+        }
+        Hint { text: root.item.note; font-size: 11px; }
+    }
+}
+
+// Lista de cuentas, plantillas para agregar una y acciones de la que muestra el formulario.
+component AccountsSection inherits VerticalLayout {
+    in property <[AccountRow]> accounts;
+    in property <[TemplateRow]> templates;
+    // Se está eligiendo una plantilla: el formulario no se ve.
+    in property <bool> picking;
+    // El formulario es de una cuenta que todavía no se guardó.
+    in property <bool> draft;
+    // La cuenta del formulario es la que está en uso.
+    in property <bool> in-use;
+    // Nombre guardado, para la confirmación.
+    in property <string> account-name;
+    in-out property <bool> confirm-delete;
+    // Rust pide el foco (por ejemplo, tras eliminar); lo toma la fila que corresponde y lo apaga.
+    in-out property <bool> restore-focus;
+    callback select(int);
+    callback add();
+    callback cancel-add();
+    callback pick(int);
+    callback cancel-draft();
+    callback use-this();
+    callback remove();
+    spacing: 8px;
+
+    if root.accounts.length > 0: FieldLabel { text: @tr("Cuentas"); }
+    for entry[index] in root.accounts: AccountItem {
+        private property <bool> wants-focus: root.restore-focus && entry.selected && !root.picking;
+        function take-focus() {
+            if (self.wants-focus) {
+                self.focus-control();
+                root.restore-focus = false;
+            }
+        }
+        account: entry;
+        clicked => { root.select(index); }
+        init => { self.take-focus(); }
+        changed wants-focus => { self.take-focus(); }
+    }
+    if !root.picking: HorizontalLayout {
+        alignment: start;
+        SecondaryButton {
+            text: @tr("Agregar cuenta");
+            glyph: "\u{E710}";
+            clicked => { root.add(); }
+        }
+    }
+    if root.picking: VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            FieldLabel {
+                text: @tr("Elige un proveedor");
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            // Sin cuentas ni un borrador empezado no hay a qué volver.
+            if root.accounts.length > 0 || root.draft: SecondaryButton {
+                text: @tr("Cancelar");
+                clicked => { root.cancel-add(); }
+            }
+        }
+        for template[index] in root.templates: TemplateItem {
+            private property <bool> wants-focus: root.restore-focus && root.picking && index == 0;
+            function take-focus() {
+                if (self.wants-focus) {
+                    self.focus-control();
+                    root.restore-focus = false;
+                }
+            }
+            item: template;
+            clicked => { root.pick(index); }
+            init => { self.take-focus(); }
+            changed wants-focus => { self.take-focus(); }
+        }
+    }
+    if !root.picking: Rectangle { height: 1px; background: Theme.border; }
+    if !root.picking && root.draft: HorizontalLayout {
+        spacing: 8px;
+        FieldLabel {
+            text: @tr("Cuenta nueva");
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        SecondaryButton {
+            text: @tr("Cancelar");
+            clicked => { root.cancel-draft(); }
+        }
+    }
+    if !root.picking && !root.draft: VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            if !root.in-use: SecondaryButton {
+                text: @tr("Usar esta cuenta");
+                glyph: Icons.check;
+                clicked => { root.use-this(); }
+            }
+            delete-trigger := SecondaryButton {
+                text: @tr("Eliminar");
+                glyph: Icons.delete;
+                danger: true;
+                enabled: !root.confirm-delete;
+                clicked => { root.confirm-delete = true; }
+            }
+        }
+        if root.confirm-delete: Rectangle {
+            height: confirmation.preferred-height;
+            border-radius: 8px;
+            background: Theme.error-soft;
+            border-width: 1px;
+            border-color: Theme.error.transparentize(60%);
+            accessible-role: groupbox;
+            accessible-label: question.text;
+            FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                capture-key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.confirm-delete = false;
+                        delete-trigger.focus-control();
+                        return accept;
+                    }
+                    reject
+                }
+                confirmation := VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    question := Text {
+                        text: @tr("¿Eliminar «{}»? También se borra su API key.", root.account-name);
+                        font-size: 13px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        SecondaryButton {
+                            text: @tr("Cancelar");
+                            init => { self.focus-control(); }
+                            clicked => {
+                                root.confirm-delete = false;
+                                delete-trigger.focus-control();
+                            }
+                        }
+                        SecondaryButton {
+                            text: @tr("Eliminar");
+                            danger: true;
+                            clicked => { root.remove(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Resultado de «Buscar modelos»: estado, filtro y lista.
+component ModelPanel inherits Rectangle {
+    in property <ModelSearch> state;
+    in property <string> message;
+    in property <[string]> models;
+    // Cuántos devolvió el servidor, sin filtrar.
+    in property <int> total;
+    in-out property <string> filter;
+    callback filter-edited(string);
+    callback choose(string);
+    callback close();
+
+    height: content.preferred-height;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.card;
+    accessible-role: groupbox;
+    accessible-label: @tr("Modelos del servidor");
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+        content := VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                FieldLabel {
+                    text: @tr("Modelos del servidor");
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    glyph: Icons.close;
+                    tooltip: @tr("Cerrar");
+                    size: 26px;
+                    clicked => { root.close(); }
+                }
+            }
+            if root.state == ModelSearch.loading: Hint { text: @tr("Buscando…"); }
+            if root.state == ModelSearch.failed: Message { text: root.message; is-error: true; }
+            if root.state == ModelSearch.done && root.total == 0: Hint {
+                text: @tr("El servidor no devolvió ningún modelo.");
+            }
+            if root.state == ModelSearch.done && root.total > 0: VerticalLayout {
+                spacing: 6px;
+                LineEdit {
+                    text <=> root.filter;
+                    placeholder-text: @tr("Filtrar modelos");
+                    accessible-label: @tr("Filtrar modelos");
+                    edited(value) => {
+                        list.content-y = 0px;
+                        root.filter-edited(value);
+                    }
+                }
+                if root.models.length == 0: Hint { text: @tr("Ningún modelo coincide."); }
+                // `ListView` solo crea las filas visibles: hay servidores con cientos de modelos.
+                list := ListView {
+                    height: 168px;
+                    for name[index] in root.models: ButtonSurface {
+                        // El teclado recorre la lista con Tab: la fila con el foco queda a la vista,
+                        // con sus vecinas; una fila fuera de la vista no existe y no recibe el foco.
+                        private property <bool> focused: self.has-focus;
+                        private property <length> upper: max(index - 1, 0) * 28px;
+                        private property <length> lower: min(index + 2, root.models.length) * 28px;
+                        height: 28px;
+                        border-radius: 6px;
+                        background: self.has-hover ? Theme.subtle : transparent;
+                        accessible-label: name;
+                        clicked => { root.choose(name); }
+                        changed focused => {
+                            if (self.focused && self.upper < -list.content-y) {
+                                list.content-y = -self.upper;
+                            } else if (self.focused && self.lower > list.visible-height - list.content-y) {
+                                list.content-y = list.visible-height - self.lower;
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: name;
+                                font-size: 12px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component SettingsWindow inherits Window {
     title: @tr("Configuración de nawisimi");
     icon: @image-url("icons/tray.png");
@@ -468,6 +822,41 @@ export component SettingsWindow inherits Window {
     callback restore-field(int);
     callback save-service();
 
+    // Cuentas: solo en la página del servicio compatible con OpenAI.
+    in property <bool> accounts-page;
+    in property <[AccountRow]> accounts;
+    in property <[TemplateRow]> templates;
+    in property <bool> picking-template;
+    in property <bool> account-draft;
+    in property <bool> account-in-use;
+    in property <string> account-saved-name;
+    // Vacío o con una sola fila: así el campo se rearma junto con los demás.
+    in property <[AccountNameRow]> account-name-field;
+    // Página donde se crea la API key; vacía si la plantilla de la cuenta no tiene.
+    in property <string> api-key-url;
+    in-out property <bool> key-link-failed;
+    in-out property <bool> confirm-delete;
+    in-out property <bool> restore-focus;
+    in-out property <bool> focus-name;
+    callback select-account(int);
+    callback add-account();
+    callback cancel-add();
+    callback pick-template(int);
+    callback cancel-draft();
+    callback account-name-edited(string);
+    callback use-account();
+    callback delete-account();
+
+    // Búsqueda de modelos
+    in property <ModelSearch> search-state;
+    in property <string> search-message;
+    in property <[string]> models;
+    in property <int> model-total;
+    in-out property <string> model-filter;
+    callback search-models();
+    callback filter-models(string);
+    callback close-search();
+
     // Atajos
     in property <[ShortcutRow]> shortcuts;
     in property <string> shortcuts-message;
@@ -480,7 +869,10 @@ export component SettingsWindow inherits Window {
     callback shortcut-key-changed(bool);
     callback stop-recording();
     // Al cambiar de sección el campo desaparece sin avisar que perdió el foco.
-    changed section => { root.stop-recording(); }
+    changed section => {
+        root.stop-recording();
+        root.confirm-delete = false;
+    }
     callback shortcut-edited(int, string);
     callback save-shortcuts();
     callback reset-shortcuts();
@@ -732,6 +1124,9 @@ export component SettingsWindow inherits Window {
                 private property <string> service-id: root.selected-service.id;
                 // Al pasar a otro servicio, su página empieza desde arriba.
                 changed service-id => { self.content-y = 0; }
+                // Lo mismo al abrir las plantillas y al elegir una.
+                private property <bool> picking: root.picking-template;
+                changed picking => { self.content-y = 0; }
                 vertical-stretch: 1;
                 content-height: form.preferred-height;
                 form := VerticalLayout {
@@ -750,8 +1145,49 @@ export component SettingsWindow inherits Window {
                         moved(delta) => { root.move-service(delta); }
                     }
                     Rectangle { height: 1px; background: Theme.border; }
-                    if root.fields.length == 0: Hint {
+                    if root.fields.length == 0 && !root.accounts-page: Hint {
                         text: @tr("Este servicio no necesita configuración.");
+                    }
+                    if root.accounts-page: AccountsSection {
+                        accounts: root.accounts;
+                        templates: root.templates;
+                        picking: root.picking-template;
+                        draft: root.account-draft;
+                        in-use: root.account-in-use;
+                        account-name: root.account-saved-name;
+                        confirm-delete <=> root.confirm-delete;
+                        restore-focus <=> root.restore-focus;
+                        select(index) => { root.select-account(index); }
+                        add => { root.add-account(); }
+                        cancel-add => { root.cancel-add(); }
+                        pick(index) => { root.pick-template(index); }
+                        cancel-draft => { root.cancel-draft(); }
+                        use-this => { root.use-account(); }
+                        remove => { root.delete-account(); }
+                    }
+                    for name-field in root.account-name-field: VerticalLayout {
+                        spacing: 4px;
+                        FieldLabel { text: @tr("Nombre de la cuenta") + " *"; }
+                        LineEdit {
+                            text: name-field.text;
+                            accessible-label: @tr("Nombre de la cuenta");
+                            edited(value) => { root.account-name-edited(value); }
+                            // Un borrador recién abierto empieza por el nombre, ya seleccionado:
+                            // escribir lo reemplaza.
+                            init => {
+                                if (root.focus-name) {
+                                    root.focus-name = false;
+                                    self.focus();
+                                    self.select-all();
+                                }
+                            }
+                        }
+                        if name-field.error != "": Text {
+                            text: name-field.error;
+                            font-size: 12px;
+                            color: Theme.error;
+                            wrap: word-wrap;
+                        }
                     }
                     for field[index] in root.fields: VerticalLayout {
                         spacing: 4px;
@@ -767,11 +1203,49 @@ export component SettingsWindow inherits Window {
                                 vertical-alignment: center;
                             }
                         }
-                        if field.kind == FormFieldKind.text || field.kind == FormFieldKind.number: LineEdit {
+                        if (field.kind == FormFieldKind.text || field.kind == FormFieldKind.number)
+                            && !(root.accounts-page && field.key == "model"): LineEdit {
                             text: field.text;
                             placeholder-text: field.placeholder;
                             accessible-label: field.label;
                             edited(value) => { root.field-edited(index, value); }
+                        }
+                        // El modelo de una cuenta, además, se puede elegir de los del servidor.
+                        if root.accounts-page && field.key == "model": VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                model-input := LineEdit {
+                                    horizontal-stretch: 1;
+                                    text: field.text;
+                                    placeholder-text: field.placeholder;
+                                    accessible-label: field.label;
+                                    edited(value) => { root.field-edited(index, value); }
+                                }
+                                SecondaryButton {
+                                    text: @tr("Buscar modelos");
+                                    glyph: "\u{E721}";
+                                    clicked => { root.search-models(); }
+                                }
+                            }
+                            if root.search-state != ModelSearch.closed: ModelPanel {
+                                state: root.search-state;
+                                message: root.search-message;
+                                models: root.models;
+                                total: root.model-total;
+                                filter <=> root.model-filter;
+                                filter-edited(value) => { root.filter-models(value); }
+                                choose(name) => {
+                                    model-input.text = name;
+                                    root.field-edited(index, name);
+                                    model-input.focus();
+                                    root.close-search();
+                                }
+                                close => {
+                                    model-input.focus();
+                                    root.close-search();
+                                }
+                            }
                         }
                         if field.kind == FormFieldKind.secret: HorizontalLayout {
                             spacing: 8px;
@@ -783,6 +1257,11 @@ export component SettingsWindow inherits Window {
                                 accessible-label: field.label;
                                 edited(value) => { root.field-edited(index, value); }
                             }
+                            if root.api-key-url != "": SecondaryButton {
+                                text: @tr("Obtener una API key");
+                                glyph: "\u{E8A7}";
+                                clicked => { root.key-link-failed = !Platform.open-url(root.api-key-url); }
+                            }
                             if field.has-secret: SecondaryButton {
                                 text: @tr("Borrar clave");
                                 danger: true;
@@ -791,6 +1270,12 @@ export component SettingsWindow inherits Window {
                         }
                         if field.kind == FormFieldKind.secret && field.has-secret: Hint {
                             text: @tr("Borrar una clave tiene efecto inmediato.");
+                        }
+                        if field.kind == FormFieldKind.secret && root.api-key-url != "" && root.key-link-failed: Text {
+                            text: @tr("No se pudo abrir la página en el navegador.");
+                            font-size: 12px;
+                            color: Theme.error;
+                            wrap: word-wrap;
                         }
                         if field.kind == FormFieldKind.select: ComboBox {
                             model: field.options;

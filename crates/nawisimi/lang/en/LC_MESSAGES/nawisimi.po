@@ -62,6 +62,12 @@ msgstr "Configure"
 msgid "Reintentar"
 msgstr "Retry"
 
+msgid "La clave guardada es de otro servidor. Escribe la de este, o bórrala si no la necesita."
+msgstr "The saved key belongs to another server. Type the one for this server, or delete it if it isn't needed."
+
+msgid "No se pudo cambiar de cuenta."
+msgstr "Couldn't switch accounts."
+
 msgid "Quitar la fijación"
 msgstr "Unpin the window"
 
@@ -353,6 +359,61 @@ msgstr "No shortcut"
 
 msgid "Restablecer"
 msgstr "Reset"
+
+# Cuentas del servicio compatible con OpenAI (ui/settings-window.slint)
+msgid "En uso. {}"
+msgstr "In use. {}"
+
+msgid "Sin modelo"
+msgstr "No model"
+
+msgid "En uso"
+msgstr "In use"
+
+msgid "Cuentas"
+msgstr "Accounts"
+
+msgid "Agregar cuenta"
+msgstr "Add account"
+
+msgid "Elige un proveedor"
+msgstr "Choose a provider"
+
+msgid "Cuenta nueva"
+msgstr "New account"
+
+msgid "Usar esta cuenta"
+msgstr "Use this account"
+
+msgid "Eliminar"
+msgstr "Delete"
+
+msgid "¿Eliminar «{}»? También se borra su API key."
+msgstr "Delete “{}”? Its API key is deleted too."
+
+msgid "Modelos del servidor"
+msgstr "Server models"
+
+msgid "Buscando…"
+msgstr "Searching…"
+
+msgid "El servidor no devolvió ningún modelo."
+msgstr "The server returned no models."
+
+msgid "Filtrar modelos"
+msgstr "Filter models"
+
+msgid "Ningún modelo coincide."
+msgstr "No model matches."
+
+msgid "Nombre de la cuenta"
+msgstr "Account name"
+
+msgid "Buscar modelos"
+msgstr "Find models"
+
+msgid "Obtener una API key"
+msgstr "Get an API key"
 
 # Acerca de (ui/about-window.slint)
 msgid "Acerca de nawisimi"
@@ -662,6 +723,49 @@ msgstr "Couldn't save: {}"
 
 msgid "Servicio no oficial: no tiene una API pública y puede dejar de funcionar sin aviso."
 msgstr "Unofficial service: it has no public API and may stop working without notice."
+
+# Textos que arma Rust: cuentas (src/views/settings/accounts.rs)
+msgid "Personalizado"
+msgstr "Custom"
+
+msgid "Gratis con límites."
+msgstr "Free with limits."
+
+msgid "Gratis con límites. En el plan gratuito, Google puede usar los textos para mejorar sus productos."
+msgstr "Free with limits. On the free plan, Google may use your texts to improve its products."
+
+msgid "Gratis con límites. Pide una cuenta de GitHub."
+msgstr "Free with limits. Requires a GitHub account."
+
+msgid "Prueba con crédito limitado. Pide un método de pago."
+msgstr "Trial with limited credit. Requires a payment method."
+
+msgid "De pago."
+msgstr "Paid."
+
+msgid "Local, sin API key. Elige un modelo instalado."
+msgstr "Local, no API key. Choose an installed model."
+
+msgid "Cualquier servidor compatible con OpenAI."
+msgstr "Any OpenAI-compatible server."
+
+msgid "Escribe primero la URL base."
+msgstr "Enter the base URL first."
+
+msgid "La clave guardada es de otro servidor. Escribe la API key para buscar en este."
+msgstr "The saved key belongs to another server. Enter the API key to search this one."
+
+msgid "Este proveedor necesita una API key."
+msgstr "This provider needs an API key."
+
+msgid "Ahora se usa «{}» con lo último guardado. Los cambios en pantalla siguen sin guardar."
+msgstr "Now using “{}” as last saved. The changes on screen are still unsaved."
+
+msgid "Ahora se usa «{}»."
+msgstr "Now using “{}”."
+
+msgid "Cuenta eliminada."
+msgstr "Account deleted."
 
 # Mensajes de los proveedores y del sistema (crates nawisimi-providers*, nawisimi-platform-windows, nawisimi-core y app.rs).
 # Se buscan en tiempo de ejecución con `i18n::provider_detail`: no hay literales `tr("…")` en el código de la app.

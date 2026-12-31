@@ -60,6 +60,18 @@ export struct CardData {
     slow: bool,
     speaking: bool,
     copied: bool,
+    // Hay otra cuenta a la que cambiar: el menú ⋯ se ofrece aunque el servicio no esté disponible.
+    can-switch: bool,
+}
+
+// Una fila del menú ⋯ de una tarjeta. Las arma Rust: las cuentas varían.
+export struct CardMenuRow {
+    text: string,
+    glyph: string,
+    // La cuenta en uso.
+    selected: bool,
+    // Es una opción entre varias (una cuenta) y no una acción.
+    selectable: bool,
 }
 
 component LangPill inherits ButtonSurface {
@@ -245,7 +257,7 @@ component ResultCard inherits Rectangle {
                 active: root.data.copied;
                 clicked => { root.copy-clicked(); }
             }
-            if !root.collapsed && root.data.state != CardState.broken: IconButton {
+            if !root.collapsed && (root.data.state != CardState.broken || root.data.can-switch): IconButton {
                 private property <bool> menu-open: root.menu-open;
                 changed menu-open => {
                     if (!self.menu-open) { self.focus-control(); }
@@ -383,20 +395,29 @@ component MenuRow inherits ButtonSurface {
     in property <string> text;
     in property <string> glyph;
     in property <bool> selected;
+    in property <bool> selectable: root.glyph == "";
+    // Deja el lugar del ícono aunque no lo haya, para alinear el texto con las demás filas.
+    in property <bool> reserve-glyph;
     tab-stop: false;
     height: 32px;
     border-radius: 6px;
     background: self.has-hover ? Theme.subtle : root.selected ? Theme.accent-soft : transparent;
     accessible-role: list-item;
     accessible-label: root.text;
-    accessible-item-selectable: root.glyph == "";
+    accessible-item-selectable: root.selectable;
     accessible-item-selected: root.selected;
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 8px;
-        if root.glyph != "": Glyph { text: root.glyph; font-size: 13px; color: Theme.muted; }
+        if root.glyph != "" || root.reserve-glyph: Glyph {
+            text: root.glyph;
+            width: 14px;
+            font-size: 13px;
+            color: root.selected ? Theme.accent : Theme.muted;
+        }
         Text {
+            horizontal-stretch: 1;
             text: root.text;
             font-size: 13px;
             color: root.selected ? Theme.accent : Theme.text;
@@ -481,6 +502,11 @@ export component MainWindow inherits Window {
     callback card-copy-clicked(int);
     callback card-retry-clicked(int);
     callback card-configure-clicked(int);
+    // Antes de abrir el menú ⋯ de una tarjeta: Rust llena `card-menu`.
+    callback card-menu-opening(int);
+    in property <[CardMenuRow]> card-menu;
+    // Se eligió una fila de `card-menu`.
+    callback card-menu-picked(int);
     callback shortcut-warning-clicked();
 
     // Pone el foco en la entrada de texto.
@@ -498,18 +524,14 @@ export component MainWindow inherits Window {
     // Rust la pone en 0 al rehacer las tarjetas: un menú ⋯ abierto quedaría sobre otra tarjeta.
     in-out property <int> menu: 0;
     private property <int> menu-card: -1;
-    // «Reintentar» solo se ofrece con un resultado o un fallo: mientras la tarjeta traduce, la
-    // petición en curso seguiría viva, y sin traducción no hay nada que repetir.
-    private property <bool> menu-can-retry: root.menu-card >= 0 && root.menu-card < root.cards.length
-        && (root.cards[root.menu-card].state == CardState.done || root.cards[root.menu-card].state == CardState.failed);
     private property <length> menu-x;
     private property <length> menu-y;
     private property <length> menu-width: 200px;
+    private property <length> card-menu-width: 200px;
     private property <int> menu-row: -1;
     private property <[string]> menu-items: root.menu == 1 ? root.source-langs
-        : root.menu == 2 ? root.target-langs
-        : root.menu == 3 && root.menu-can-retry ? [@tr("Reintentar"), @tr("Configurar")]
-        : root.menu == 3 ? [@tr("Configurar")] : [];
+        : root.menu == 2 ? root.target-langs : [];
+    private property <int> menu-length: root.menu == 3 ? root.card-menu.length : root.menu-items.length;
     // Acordeón desde dos tarjetas; con una sola, va abierta.
     private property <bool> accordion: root.cards.length >= 2;
     // Si las tarjetas cambian de número, una que ya no existe equivale a la primera.
@@ -520,15 +542,19 @@ export component MainWindow inherits Window {
         : CardMetrics.expanded + (root.cards.length - 1) * (CardMetrics.collapsed + CardMetrics.gap);
 
     function move-menu-focus(row: int) {
-        if (root.menu-items.length > 0) {
+        if (root.menu-length > 0) {
             root.menu-row = row;
-            menu-list.ensure-row-visible(row, ScrollBehavior.instant);
+            if (root.menu == 3) {
+                card-menu-list.ensure-row-visible(row, ScrollBehavior.instant);
+            } else {
+                menu-list.ensure-row-visible(row, ScrollBehavior.instant);
+            }
         }
     }
 
     function open-menu(kind: int, row: int) {
         root.menu = kind;
-        root.move-menu-focus(clamp(row, 0, root.menu-items.length - 1));
+        root.move-menu-focus(clamp(row, 0, root.menu-length - 1));
         menu-focus.focus();
     }
 
@@ -552,17 +578,13 @@ export component MainWindow inherits Window {
 
     function activate-menu-row(row: int) {
         let kind = root.menu;
-        let card = root.menu-card;
-        let retry = root.menu-can-retry && row == 0;
         root.close-menu();
         if (kind == 1) {
             root.source-picked(row);
         } else if (kind == 2) {
             root.target-picked(row);
-        } else if (kind == 3 && retry) {
-            root.card-retry-clicked(card);
         } else if (kind == 3) {
-            root.card-configure-clicked(card);
+            root.card-menu-picked(row);
         }
     }
 
@@ -585,7 +607,7 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (root.menu != 0) {
-                let count = root.menu-items.length;
+                let count = root.menu-length;
                 if (event.text == Key.Return || event.text == Key.Space) {
                     if (!event.repeat && count > 0) {
                         root.activate-menu-row(clamp(root.menu-row, 0, count - 1));
@@ -908,9 +930,10 @@ export component MainWindow inherits Window {
                                 configure-clicked => { root.card-configure-clicked(index); }
                                 menu-requested(position) => {
                                     // El menú queda alineado a la derecha del botón ⋯.
-                                    root.menu-x = position.x + 30px - 170px;
+                                    root.menu-x = position.x + 30px - root.card-menu-width;
                                     root.menu-y = position.y + 32px;
                                     root.menu-card = index;
+                                    root.card-menu-opening(index);
                                     root.open-menu(3, 0);
                                 }
                             }
@@ -931,25 +954,41 @@ export component MainWindow inherits Window {
             focus-on-click: false;
             focus-on-tab-navigation: false;
             accessible-role: list;
-            accessible-item-count: root.menu-items.length;
+            accessible-item-count: root.menu-length;
             accessible-delegate-focus: root.menu-row;
 
             MenuPanel {
                 x: root.menu-x;
-                y: root.menu == 3 ? min(root.menu-y, root.height - self.height - 8px) : root.menu-y;
-                width: root.menu == 3 ? 170px : root.menu-width;
-                height: root.menu == 3 ? root.menu-items.length * 32px + 12px : min(300px, root.height - root.menu-y - 8px);
+                y: root.menu == 3 ? max(8px, min(root.menu-y, root.height - self.height - 8px)) : root.menu-y;
+                width: root.menu == 3 ? root.card-menu-width : root.menu-width;
+                height: root.menu == 3 ? min(root.menu-length * 32px + 12px, root.height - 16px) : min(300px, root.height - root.menu-y - 8px);
 
+                // Dos listas porque un `ListView` admite un solo `for`.
+                card-menu-list := ListView {
+                    visible: root.menu == 3;
+                    x: 6px;
+                    y: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height - 12px;
+                    accessible-role: none;
+
+                    for row[index] in root.card-menu: MenuRow {
+                        text: row.text;
+                        glyph: row.glyph;
+                        reserve-glyph: true;
+                        selected: row.selected;
+                        selectable: row.selectable;
+                        focus-highlight: index == root.menu-row;
+                        accessible-item-index: index;
+                        clicked => { root.activate-menu-row(index); }
+                    }
+                }
                 menu-list := ListView {
-                    x: root.menu == 3 ? 6px : 0px;
-                    y: self.x;
-                    width: parent.width - 2 * self.x;
-                    height: parent.height - 2 * self.y;
+                    visible: root.menu != 3;
                     accessible-role: none;
 
                     for name[index] in root.menu-items: MenuRow {
                         text: name;
-                        glyph: root.menu != 3 ? "" : root.menu-can-retry && index == 0 ? Icons.retry : Icons.settings;
                         selected: (root.menu == 1 && index == root.source-index)
                             || (root.menu == 2 && index == root.target-index);
                         focus-highlight: index == root.menu-row;

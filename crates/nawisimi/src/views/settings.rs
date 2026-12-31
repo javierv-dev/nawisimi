@@ -1,4 +1,5 @@
-//! Ventana de configuración: General, Servicios y Atajos.
+//! Ventana de configuración: General, Servicios y Atajos. Lo propio de las cuentas del servicio
+//! compatible con OpenAI está en [`accounts`].
 //!
 //! Cada sección se guarda por separado con su botón «Guardar». Las excepciones son las acciones de
 //! cada servicio (activar, desactivar y ordenar), que se aplican al instante porque no tienen nada
@@ -6,6 +7,8 @@
 //!
 //! Las API keys nunca se muestran: el campo de un secreto queda vacío y solo indica si ya hay una
 //! guardada. Ningún mensaje ni registro incluye valores del formulario.
+
+mod accounts;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -28,7 +31,7 @@ use super::langs::{lang_name, lang_position, langs_in_order};
 use crate::app;
 use crate::i18n::{self, UiLang, tr, tr_args};
 use crate::registry;
-use crate::ui::{FormFieldKind, FormFieldRow, ServiceRow, SettingsWindow, ShortcutRow};
+use crate::ui::{AccountRow, FormFieldKind, FormFieldRow, ServiceRow, SettingsWindow, ShortcutRow};
 
 /// Servicios sin API oficial: la interfaz avisa que pueden dejar de funcionar.
 const UNOFFICIAL_SERVICES: [&str; 2] = ["google-web", "microsoft-edge"];
@@ -194,6 +197,16 @@ pub(super) fn refresh_theme() {
     let view = VIEW.with(|cell| cell.borrow().clone());
     if let Some(view) = view {
         super::refresh_secondary_theme(&view.ui);
+    }
+}
+
+/// La ventana principal cambió la cuenta en uso: si esta está abierta, mueve la marca «En uso» sin
+/// tocar lo que se esté editando.
+pub(super) fn accounts_changed() {
+    let view = VIEW.with(|cell| cell.borrow().clone());
+    if let Some(view) = view {
+        view.show_accounts();
+        view.refresh_services();
     }
 }
 
@@ -516,6 +529,8 @@ struct FieldState {
     kind: FieldKind,
     required: bool,
     input: Input,
+    /// Lo que había al cargar o al guardar por última vez.
+    saved: Input,
     /// Para un secreto: ya hay uno guardado. El campo nunca lo muestra.
     has_secret: bool,
     error: String,
@@ -570,6 +585,7 @@ impl FormState {
                     label: field_label(field.label),
                     kind: field.kind.clone(),
                     required: field.required,
+                    saved: input.clone(),
                     input,
                     has_secret: field.kind == FieldKind::Secret && values.text(field.key).is_some(),
                     error: String::new(),
@@ -757,6 +773,7 @@ impl FormState {
                         ),
                     };
                 FormFieldRow {
+                    key: field.key.into(),
                     kind,
                     label: field.label.as_str().into(),
                     required: field.required,
@@ -822,12 +839,17 @@ struct State {
     /// Los atajos globales están sueltos: desde que empieza la grabación hasta que se cancela o se
     /// sueltan las teclas.
     hotkeys_suspended: bool,
+    accounts: accounts::AccountsPage,
 }
 
 struct SettingsView {
     ui: SettingsWindow,
     services: Rc<VecModel<ServiceRow>>,
     shortcuts: Rc<VecModel<ShortcutRow>>,
+    /// Cuentas del servicio compatible con OpenAI.
+    accounts: Rc<VecModel<AccountRow>>,
+    /// Modelos que se muestran en «Buscar modelos».
+    models: Rc<VecModel<SharedString>>,
     state: RefCell<State>,
 }
 
@@ -877,6 +899,8 @@ impl SettingsView {
             ui,
             services,
             shortcuts,
+            accounts: Rc::default(),
+            models: Rc::default(),
             state: RefCell::new(State {
                 translators: registry::translate_descriptors(),
                 selected: None,
@@ -886,9 +910,11 @@ impl SettingsView {
                 shortcut_errors: Vec::new(),
                 recording: None,
                 hotkeys_suspended: false,
+                accounts: accounts::AccountsPage::default(),
             }),
         });
         view.connect();
+        view.connect_accounts();
         Ok(view)
     }
 
@@ -988,6 +1014,9 @@ impl SettingsView {
             self.ui.set_services_expanded(false);
             self.state.borrow_mut().selected = None;
             self.refresh_all();
+        } else {
+            // La cuenta en uso pudo cambiar desde la ventana principal.
+            self.show_accounts();
         }
         if let Some(provider_id) = provider_id {
             self.ui.set_services_expanded(true);
@@ -1172,6 +1201,7 @@ impl SettingsView {
         }
         self.ui.set_shortcuts_message("".into());
         self.ui.set_shortcuts_message_is_error(false);
+        self.refresh_accounts_language();
         self.show_form();
         self.show_shortcuts();
     }
@@ -1232,6 +1262,10 @@ impl SettingsView {
         let already_selected = self.state.borrow().selected.as_deref() == Some(id.as_str());
         if !already_selected {
             self.select_provider(id.as_str());
+        } else if self.ui.get_section() != 1 {
+            // La página se vuelve a crear con las filas del modelo, que no llevan lo escrito desde
+            // entonces: sin esto, «Guardar» escribiría valores que no se ven.
+            self.show_form();
         }
     }
 
@@ -1253,7 +1287,15 @@ impl SettingsView {
 
     /// Vuelve a armar el formulario del servicio elegido con lo guardado.
     fn reload_form(&self) {
+        // Cambiar de servicio descarta lo no guardado, también la cuenta en edición.
+        self.state.borrow_mut().accounts.reset();
         let selected = self.state.borrow().selected.clone();
+        if selected.as_deref() == Some(accounts::SERVICE) {
+            self.open_accounts();
+            return;
+        }
+        // Oculta lo de las cuentas.
+        self.show_accounts();
         let descriptor = selected.as_deref().and_then(|id| {
             self.state
                 .borrow()
@@ -1292,7 +1334,15 @@ impl SettingsView {
     /// Pasa el estado del formulario a la ventana.
     fn show_form(&self) {
         let state = self.state.borrow();
-        match &state.form {
+        // Mientras se elige una plantilla no se ve el formulario.
+        let is_hidden = state.accounts.is_picking();
+        let name_row = state
+            .accounts
+            .name_row()
+            .filter(|_| state.form.is_some() && !is_hidden);
+        self.ui
+            .set_account_name_field(ModelRc::new(VecModel::from(Vec::from_iter(name_row))));
+        match state.form.as_ref().filter(|_| !is_hidden) {
             Some(form) => {
                 self.ui.set_service_note(form.note.as_str().into());
                 self.ui
@@ -1304,7 +1354,12 @@ impl SettingsView {
                     .set_fields(ModelRc::new(VecModel::from(Vec::<FormFieldRow>::new())));
             }
         }
-        let (text, is_error) = state.form_message.clone().unwrap_or_default();
+        drop(state);
+        self.show_message();
+    }
+
+    fn show_message(&self) {
+        let (text, is_error) = self.state.borrow().form_message.clone().unwrap_or_default();
         self.ui.set_form_message(text.into());
         self.ui.set_form_message_is_error(is_error);
     }
@@ -1315,13 +1370,15 @@ impl SettingsView {
 
     /// Guarda lo escrito en un campo sin rearmar la lista: rearmarla le quitaría el foco.
     fn set_input(&self, index: i32, change: impl FnOnce(&Input) -> Input) {
-        let mut state = self.state.borrow_mut();
-        let field = usize::try_from(index)
-            .ok()
-            .and_then(|index| state.form.as_mut()?.fields.get_mut(index));
-        if let Some(field) = field {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        if let Some(form) = self.state.borrow_mut().form.as_mut()
+            && let Some(field) = form.fields.get_mut(index)
+        {
             field.input = change(&field.input);
         }
+        self.field_changed(index);
     }
 
     /// Ids de todos los servicios de traducción de este binario.
@@ -1368,6 +1425,10 @@ impl SettingsView {
     }
 
     fn save_service(&self) {
+        if self.selected_id().as_deref() == Some(accounts::SERVICE) {
+            self.save_account();
+            return;
+        }
         let outcome = {
             let mut state = self.state.borrow_mut();
             let Some(form) = state.form.as_mut() else {
@@ -1421,6 +1482,7 @@ impl SettingsView {
                     field.has_secret = saved.text(field.key).is_some();
                 }
             }
+            field.saved = field.input.clone();
         }
     }
 
@@ -1442,6 +1504,10 @@ impl SettingsView {
     }
 
     fn clear_secret(&self, index: i32) {
+        // Un borrador todavía no tiene ninguna clave guardada.
+        if self.state.borrow().accounts.is_draft() {
+            return;
+        }
         let target = {
             let state = self.state.borrow();
             let field = usize::try_from(index)

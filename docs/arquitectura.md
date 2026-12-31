@@ -98,6 +98,7 @@ nawisimi/
     │           ├── main_window.rs
     │           ├── capture.rs
     │           ├── settings.rs
+    │           ├── settings/accounts.rs  # cuentas de un servicio (decisión 0016)
     │           ├── scale.rs         # tamaño de la interfaz: escala de Windows × porcentaje (decisión 0010)
     │           └── about.rs
     ├── nawisimi-core/
@@ -116,7 +117,8 @@ nawisimi/
     │       ├── lib.rs
     │       ├── http.rs              # cliente compartido, proxy, redacción de secretos en logs
     │       ├── deepl.rs
-    │       └── openai_compat.rs
+    │       ├── openai_compat.rs
+    │       └── openai_templates.rs  # URL, modelo y parámetros recomendados por proveedor
     ├── nawisimi-providers-unofficial/
     │   └── src/
     │       ├── lib.rs
@@ -154,6 +156,7 @@ nawisimi/
         └── src/
             ├── lib.rs
             ├── config.rs            # config.toml
+            ├── accounts.rs          # cuentas de un servicio y cuál está en uso
             ├── secrets.rs           # API keys en el Administrador de credenciales
             ├── history.rs
             └── migrations.rs        # esquema versionado con PRAGMA user_version
@@ -261,6 +264,17 @@ pub enum FieldKind {
 ```
 
 Los valores llegan al proveedor como `SettingsValues` (clave → `SettingValue`), ya juntados del `config.toml` y del Administrador de credenciales, con los valores por defecto del esquema aplicados. Su `Debug` oculta los textos, que pueden ser API keys.
+
+### Cuentas de un servicio
+
+El servicio compatible con OpenAI (`registry::ACCOUNTS_SERVICE`) guarda varias cuentas y usa una a la vez; motivos en la [decisión 0016](decisiones/0016-cuentas-de-proveedores.md).
+
+- **Dos ids:** el del servicio (`openai-compat`) no cambia y es el del historial, el orden y las tarjetas. El de la cuenta (`openai-compat`, `openai-compat-2`…) es donde se guardan sus valores y su clave. `AppConfig::storage_id` da el de la cuenta en uso.
+- **Lista:** `[provider_accounts.openai-compat]` en `config.toml`, con `active` y las cuentas (`id`, `name`, `template`). La maneja `nawisimi-storage::accounts`.
+- **Al arrancar,** `recover_accounts` agrega a la lista las secciones de `provider_settings` sin cuenta: la configuración única de antes, o las que quedaron tras usar una versión anterior.
+- **Plantillas:** `nawisimi-providers::openai_templates`. Se copian al crear la cuenta.
+- **«Buscar modelos»:** `openai_compat::list_models` (`GET /models`). Configuración solo usa la clave guardada si la URL escrita es del mismo servidor con el que se guardó.
+- **Cambiar de cuenta:** en Configuración (`views/settings/accounts.rs`) o en el menú ⋯ de la tarjeta, que repite la traducción solo con ese servicio.
 
 ## Flujo: traducir el texto seleccionado
 
