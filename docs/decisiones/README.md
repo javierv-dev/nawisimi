@@ -18,5 +18,6 @@ Cada archivo registra una decisión importante: qué se decidió, por qué y qu�
 | [0012](0012-cambio-de-nombre.md) | El proyecto pasa a llamarse nawisimi | Aceptada |
 | [0013](0013-arranque-con-windows.md) | Arranque con Windows mediante la clave `Run` del usuario | Aceptada |
 | [0014](0014-fuente-y-tamano-del-texto.md) | Fuente para toda la app y tamaño solo para el texto que se lee | Aceptada |
+| [0015](0015-edicion-microsoft-store.md) | Edición para Microsoft Store, instalable con Winget y sin servicios no oficiales | Aceptada |
 
 Formato de cada archivo: **Contexto** (el problema), **Decisión**, **Consecuencias** (qué se gana y qué se paga) y **Descartado** (alternativas y por qué no).
