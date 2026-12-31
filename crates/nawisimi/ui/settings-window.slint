@@ -441,6 +441,8 @@ export component SettingsWindow inherits Window {
     in-out property <string> proxy-text;
     in-out property <bool> check-updates;
     in-out property <bool> start-with-windows;
+    // Edición de Microsoft Store: se actualiza desde la Store y el ajuste no aplica.
+    in property <bool> packaged;
     in property <string> general-message;
     in property <bool> general-message-is-error;
     callback save-general();
@@ -692,7 +694,7 @@ export component SettingsWindow inherits Window {
                             info: @tr("Se abre en la bandeja, sin mostrar la ventana, y los atajos quedan listos.");
                             checked <=> root.start-with-windows;
                         }
-                        SwitchCell {
+                        if !root.packaged: SwitchCell {
                             width: general.column;
                             label: @tr("Actualizar automáticamente");
                             info: @tr("Se busca al abrir nawisimi. La versión nueva se descarga en segundo plano y se instala al cerrar nawisimi.");

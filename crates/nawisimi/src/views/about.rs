@@ -55,6 +55,7 @@ fn create() -> Result<AboutWindow, slint::PlatformError> {
     super::setup_secondary_window(&window);
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_license(env!("CARGO_PKG_LICENSE").into());
+    window.set_has_unofficial_services(crate::registry::HAS_UNOFFICIAL);
     window.set_repository(repository().unwrap_or_default().into());
     window.set_update_version(
         UPDATE

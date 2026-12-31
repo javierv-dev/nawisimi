@@ -9,6 +9,7 @@ pub mod fonts;
 pub mod hotkeys;
 pub mod locale;
 pub mod ocr;
+pub mod package;
 pub mod popup;
 pub mod selection;
 pub mod shell_icons;

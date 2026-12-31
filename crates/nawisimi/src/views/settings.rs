@@ -16,6 +16,7 @@ use nawisimi_core::settings_schema::{FieldKind, SettingValue, SettingsSchema, Se
 use nawisimi_core::{ProviderDescriptor, TranslateProvider};
 use nawisimi_ocr_paddle::Unavailable;
 use nawisimi_platform_windows::hotkeys::{HeldKeys, Hotkey};
+use nawisimi_platform_windows::package::is_packaged;
 use nawisimi_platform_windows::{autostart, fonts};
 use nawisimi_storage::{
     AppConfig, DEFAULT_TEXT_SIZE, DEFAULT_UI_SCALE, OcrEngine, Shortcuts, TEXT_SIZES, ThemeMode,
@@ -178,6 +179,14 @@ pub fn open() {
 /// servicios con error).
 pub fn open_at_provider(provider_id: &str) {
     present(Some(provider_id));
+}
+
+/// Abre la configuración en el primer servicio disponible, para quien no tiene ninguno activo.
+pub fn open_at_first_provider() {
+    let first = registry::translate_descriptors()
+        .first()
+        .map(|descriptor| descriptor.id);
+    present(first);
 }
 
 /// Actualiza el tema de la ventana si está abierta (lo llama la propia ventana al guardar).
@@ -859,6 +868,7 @@ impl SettingsView {
     fn new() -> Result<Rc<Self>, slint::PlatformError> {
         let ui = SettingsWindow::new()?;
         super::setup_secondary_window(&ui);
+        ui.set_packaged(is_packaged());
         let services = Rc::new(VecModel::default());
         ui.set_services(services.clone().into());
         let shortcuts = Rc::new(VecModel::default());
@@ -1097,7 +1107,15 @@ impl SettingsView {
             && let Err(error) = autostart::set_enabled(start_with_windows)
         {
             tracing::warn!("no se pudo cambiar el arranque con Windows: {error}");
-            self.set_general_message(&save_failed(&error.into()), true);
+            self.ui.set_start_with_windows(autostart::is_enabled());
+            let message = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                tr(
+                    "Windows tiene bloqueado el inicio de nawisimi. Habilítalo en el Administrador de tareas > Aplicaciones de arranque.",
+                )
+            } else {
+                save_failed(&error.into())
+            };
+            self.set_general_message(&message, true);
             return;
         }
 

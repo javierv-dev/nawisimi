@@ -164,6 +164,11 @@ impl MainWindowView {
             v.hide();
             views::settings::open();
         });
+        view.ui.set_needs_api_key(!registry::HAS_UNOFFICIAL);
+        bind!(&view, on_configure_services_clicked, |v| {
+            v.hide();
+            views::settings::open_at_first_provider();
+        });
         bind!(&view, on_shortcut_warning_clicked, |v| {
             v.hide();
             views::settings::open();

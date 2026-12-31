@@ -1,12 +1,17 @@
 //! Arranque con la sesión de Windows (decisión 0013): un valor en la clave `Run` del usuario, que
 //! no pide permisos de administrador. El registro es la única fuente de verdad, porque el usuario
 //! también puede cambiarlo desde el Administrador de tareas.
+//!
+//! En la edición de Microsoft Store se usa la tarea de inicio del paquete (decisión 0015): ahí
+//! Windows guarda lo que se escribe en `HKCU` en una copia privada y la clave `Run` no tendría efecto.
 
 #![allow(unsafe_code)]
 
 use std::io;
 use std::path::Path;
+use std::thread;
 
+use windows::ApplicationModel::{StartupTask, StartupTaskState};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
@@ -14,21 +19,64 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::HSTRING;
 
+use crate::package::is_packaged;
+
+/// El `TaskId` de `packaging/msix/Package.appxmanifest`.
+const TASK_ID: &str = "nawisimi";
 const VALUE_NAME: &str = "nawisimi";
 
 /// ¿Windows abre este ejecutable al iniciar sesión? `false` si la entrada es de otra copia o si el
 /// usuario la desactivó en el Administrador de tareas.
 pub fn is_enabled() -> bool {
+    if is_packaged() {
+        return with_startup_task(|task| task.State()).is_ok_and(is_on);
+    }
     std::env::current_exe().is_ok_and(|exe| Entry::system().is_enabled(&exe))
 }
 
-/// Activa o desactiva el arranque de este ejecutable.
+/// Activa o desactiva el arranque de este ejecutable. El error es `PermissionDenied` si Windows no
+/// deja activarlo porque el usuario (o una directiva) lo desactivó; solo pasa en la edición de la
+/// Store: ahí únicamente el usuario puede quitar ese bloqueo.
 pub fn set_enabled(on: bool) -> io::Result<()> {
+    if is_packaged() {
+        return if on {
+            check_enabled(with_startup_task(|task| task.RequestEnableAsync()?.join())?)
+        } else {
+            with_startup_task(|task| task.Disable())
+        };
+    }
     let exe = std::env::current_exe()?;
     if on {
         Entry::system().enable(&exe)
     } else {
         Entry::system().disable(&exe)
+    }
+}
+
+/// Usa la tarea de inicio del paquete en un hilo propio: esperar a WinRT en el de la interfaz, que
+/// es un apartamento STA, puede bloquearlo.
+fn with_startup_task<T: Send + 'static>(
+    action: impl FnOnce(&StartupTask) -> windows::core::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    thread::spawn(move || {
+        let task = StartupTask::GetAsync(&HSTRING::from(TASK_ID))?.join()?;
+        action(&task)
+    })
+    .join()
+    .map_err(|_| io::Error::other("falló la tarea de inicio"))?
+    .map_err(io::Error::other)
+}
+
+fn is_on(state: StartupTaskState) -> bool {
+    state == StartupTaskState::Enabled || state == StartupTaskState::EnabledByPolicy
+}
+
+/// Windows no falla si el usuario bloqueó la tarea: responde con el estado en que quedó.
+fn check_enabled(state: StartupTaskState) -> io::Result<()> {
+    if is_on(state) {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
     }
 }
 
@@ -191,6 +239,29 @@ mod tests {
             )
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_startup_task_blocked_by_the_user_is_reported() {
+        for state in [StartupTaskState::Enabled, StartupTaskState::EnabledByPolicy] {
+            assert!(is_on(state));
+            check_enabled(state).unwrap();
+        }
+        for state in [
+            StartupTaskState::Disabled,
+            StartupTaskState::DisabledByUser,
+            StartupTaskState::DisabledByPolicy,
+        ] {
+            assert!(!is_on(state));
+            let error = check_enabled(state).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn the_startup_task_id_is_the_one_in_the_manifest() {
+        let manifest = include_str!("../../../packaging/msix/Package.appxmanifest");
+        assert!(manifest.contains(&format!("TaskId=\"{TASK_ID}\"")));
     }
 
     #[test]

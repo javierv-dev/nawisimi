@@ -38,6 +38,25 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # La edición de Microsoft Store (decisión 0015): sin servicios no oficiales. Solo cambia el binario.
+  store:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - run: cargo --version
+
+      - name: Desactiva la optimización en debug
+        shell: bash
+        run: |
+          mkdir -p .cargo
+          printf '[profile.dev.package."*"]\nopt-level = 0\n\n[profile.dev.package.nawisimi-platform-windows]\nopt-level = 0\n' > .cargo/config.toml
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo clippy -p nawisimi --no-default-features --all-targets -- -D warnings
+      - run: cargo test -p nawisimi --no-default-features
+
   # El motor PaddleOCR (decisión 0011) está fuera del workspace y se compila con la CRT dinámica,
   # que `run-cargo.ps1` fija con RUSTFLAGS; por eso es otro trabajo, en paralelo al anterior. Con
   # `--locked`, como `release.yml`: un `engines/nawisimi-ocr/Cargo.lock` desactualizado se nota aquí y

@@ -7,6 +7,10 @@ use nawisimi_core::tts::TtsProvider;
 use nawisimi_core::{ProviderDescriptor, TranslateProvider};
 use nawisimi_platform_windows::speech::{self, WindowsSpeech};
 
+/// ¿Esta edición incluye los servicios no oficiales? Son los únicos que traducen sin API key; la de
+/// Microsoft Store no los lleva (decisión 0015).
+pub const HAS_UNOFFICIAL: bool = cfg!(feature = "unofficial");
+
 /// Servicios de traducción, en el orden en que se ofrecen en la configuración. Los gratuitos van
 /// primero: funcionan sin API key.
 pub fn translate_descriptors() -> Vec<ProviderDescriptor<dyn TranslateProvider>> {
@@ -22,7 +26,7 @@ pub fn tts_descriptors() -> Vec<ProviderDescriptor<dyn TtsProvider>> {
     let mut list = Vec::new();
     #[cfg(feature = "unofficial")]
     list.extend(nawisimi_providers_unofficial::tts_providers());
-    list.push(WINDOWS_SPEECH);
+    list.extend([WINDOWS_SPEECH]);
     list
 }
 
@@ -57,6 +61,16 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), count, "{ids:?}");
+    }
+
+    /// Lo que promete la edición de Microsoft Store: solo servicios con API oficial y la voz local.
+    #[cfg(not(feature = "unofficial"))]
+    #[test]
+    fn the_store_edition_only_has_official_services() {
+        let ids: Vec<&str> = translate_descriptors().iter().map(|d| d.id).collect();
+        assert_eq!(ids, ["deepl", "openai-compat"]);
+        let voices: Vec<&str> = tts_descriptors().iter().map(|d| d.id).collect();
+        assert_eq!(voices, [WINDOWS_SPEECH.id]);
     }
 
     #[cfg(feature = "unofficial")]

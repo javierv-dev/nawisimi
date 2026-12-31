@@ -133,6 +133,9 @@ msgstr "Windows has no OCR languages installed. Add one in Settings > Time & lan
 msgid "La región es demasiado grande para el OCR. Elige un área más pequeña."
 msgstr "The region is too large for OCR. Choose a smaller area."
 
+msgid "Para traducir, configura un servicio con tu propia clave de API: DeepL o uno compatible con OpenAI."
+msgstr "To translate, set up a service with your own API key: DeepL or an OpenAI-compatible one."
+
 msgid "No hay servicios de traducción activos. Activa alguno en la configuración."
 msgstr "No translation services are enabled. Enable one in the settings."
 
@@ -372,6 +375,15 @@ msgstr "Open repository in browser"
 
 msgid "No se pudo abrir el repositorio en el navegador."
 msgstr "Couldn't open the repository in the browser."
+
+msgid "Política de privacidad"
+msgstr "Privacy policy"
+
+msgid "Informar de un problema o contenido inadecuado"
+msgstr "Report a problem or inappropriate content"
+
+msgid "No se pudo abrir la página en el navegador."
+msgstr "Couldn't open the page in the browser."
 
 msgid "Servicios no oficiales"
 msgstr "Unofficial services"
@@ -641,6 +653,9 @@ msgstr "Changes not saved yet."
 
 msgid "Valores por defecto puestos; falta guardar."
 msgstr "Default values set; not saved yet."
+
+msgid "Windows tiene bloqueado el inicio de nawisimi. Habilítalo en el Administrador de tareas > Aplicaciones de arranque."
+msgstr "Windows is blocking nawisimi from starting. Enable it in Task Manager > Startup apps."
 
 msgid "No se pudo guardar: {}"
 msgstr "Couldn't save: {}"

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paquete de la edición de Microsoft Store (decisión 0015). -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 rescap">
+
+  <!-- Name, Publisher y PublisherDisplayName los asigna Partner Center (Product identity): si no
+       coinciden, la Store rechaza el paquete. La versión real se pasa al empaquetar. -->
+  <Identity Name="javierv-dev.nawisimi" Publisher="CN=C27F4EFB-2E4C-47A2-AAE5-014419F1A17E" Version="1.0.0.0" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>nawisimi</DisplayName>
+    <PublisherDisplayName>javierv-dev</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="es" />
+    <Resource Language="en" />
+  </Resources>
+
+  <Applications>
+    <Application Id="App" Executable="nawisimi.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="nawisimi"
+        Description="Traductor de escritorio con OCR y lectura en voz alta"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <!-- Desactivada de fábrica: el usuario la enciende en Configuración › General (decisión 0013).
+             El TaskId también está en autostart.rs. -->
+        <uap5:Extension Category="windows.startupTask" Executable="nawisimi.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask TaskId="nawisimi" Enabled="false" DisplayName="nawisimi" />
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <!-- Atajos globales, leer la selección de otras apps y capturar la pantalla. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

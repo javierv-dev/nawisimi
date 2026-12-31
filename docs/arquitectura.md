@@ -33,7 +33,7 @@ nawisimi-providers  nawisimi-providers  nawisimi-platform   nawisimi-storage   n
 
 `nawisimi-ocr-paddle` también depende de `nawisimi-ocr-protocol` (sin dependencias: los mensajes y las constantes que comparte con el proceso del motor). El proceso del motor (`engines/nawisimi-ocr`) depende de ese mismo crate y de `oar-ocr`, no de `nawisimi-core`.
 
-`nawisimi-providers-unofficial` se incluye en el binario con la feature `unofficial`, activa por defecto. Compilar con `--no-default-features` produce una edición sin servicios no oficiales.
+`nawisimi-providers-unofficial` se incluye en el binario con la feature `unofficial`, activa por defecto. Compilar con `--no-default-features` produce una edición sin servicios no oficiales: la de Microsoft Store (decisión 0015).
 
 ## Crates
 
@@ -66,9 +66,12 @@ nawisimi/
 │       ├── models.sha256            # SHA-256 de los tres archivos de modelos
 │       ├── THIRD-PARTY-NOTICES.md   # licencias de oar-ocr, los modelos, ONNX Runtime y la CRT
 │       └── src/                     # main.rs (bucle del proceso), recognizer.rs, layout.rs, image_prep.rs
+├── packaging/
+│   └── msix/                        # manifiesto e íconos del paquete de Microsoft Store (decisión 0015)
 ├── docs/
 │   ├── arquitectura.md              # este archivo
 │   ├── nomenclatura.md              # nombres, idioma y escritura
+│   ├── privacidad.md                # política de privacidad; «Acerca de» la enlaza: no mover
 │   └── decisiones/                  # un archivo por decisión importante
 └── crates/
     ├── nawisimi/                    # binario
@@ -127,7 +130,8 @@ nawisimi/
     │       ├── selection.rs         # UI Automation, con Ctrl+C como respaldo
     │       ├── capture.rs
     │       ├── clipboard.rs
-    │       ├── autostart.rs         # arranque con Windows (decisión 0013)
+    │       ├── autostart.rs         # arranque con Windows (decisiones 0013 y 0015)
+    │       ├── package.rs           # ¿corre desde un paquete MSIX?
     │       ├── locale.rs            # idioma de la interfaz de Windows
     │       ├── shell_icons.rs       # refresca los íconos del Explorador tras actualizar
     │       ├── single_instance.rs
@@ -328,6 +332,13 @@ Solo las conoce el binario (`updates.rs`); el detalle y los motivos están en la
 - **Instalación:** al salir del bucle de eventos, `updates::apply_on_exit` llama a `wait_exit_then_apply_updates` (sin reiniciar, sin ventanas): el actualizador de Velopack espera a que el proceso termine e instala. Los errores solo van al log.
 - **Publicación:** `.github/workflows/release.yml` corre al subir un tag `vX.Y.Z` y publica con `vpk`.
 
+## Edición de Microsoft Store
+
+El mismo código, compilado con `--no-default-features` y empaquetado como MSIX ([decisión 0015](decisiones/0015-edicion-microsoft-store.md)). Hay dos diferencias independientes:
+
+- **Al compilar** (`registry::HAS_UNOFFICIAL`): sin servicios no oficiales. El aviso de «sin servicios» pide configurar una API key, y «Acerca de» no menciona esos servicios.
+- **Al ejecutar** (`package::is_packaged`): `updates.rs` no hace nada y se oculta «Actualizar automáticamente», porque actualiza la Store. `autostart.rs` usa la tarea de inicio del paquete (`StartupTask`) en vez de la clave `Run`. Si el usuario la bloqueó en el Administrador de tareas, solo él puede habilitarla; Configuración lo explica.
+
 ## Datos en disco
 
 | Qué | Dónde |
@@ -360,7 +371,7 @@ Solo las conoce el binario (`updates.rs`); el detalle y los motivos están en la
 | `nawisimi-ocr-paddle` | El ciclo de vida del proceso con un motor falso (`nawisimi-ocr-fake`): reutilización, cierre por inactividad, caídas, fallos de arranque y pausa, tiempos agotados (también al escribir), `shutdown` con un pedido en curso, AVX2, DirectML, archivos faltantes, Job Object. Pruebas `#[ignore]` con el motor real sobre `imgs\` (texto, memoria y una captura 4K) |
 | `engines/nawisimi-ocr` | Orden de las cajas, filtro de confianza, ampliación y conversión BGRA; una prueba `#[ignore]` con los modelos sobre `imgs\`. Se corre con `run-cargo.ps1 test` |
 
-CI en GitHub Actions sobre `windows-latest`: `cargo fmt --check`, `cargo clippy -- -D warnings` y `cargo test`, más un segundo trabajo en paralelo con lo mismo para `engines/nawisimi-ocr` (con `run-cargo.ps1`). Los releases se publican aparte, con `release.yml`, que además compila el motor y copia a `dist\` el motor, los modelos (verificados con SHA-256) y las DLL de la CRT.
+CI en GitHub Actions sobre `windows-latest`: `cargo fmt --check`, `cargo clippy -- -D warnings` y `cargo test`, más otros dos trabajos en paralelo: lints y pruebas del binario sin servicios no oficiales, y lo mismo para `engines/nawisimi-ocr` (con `run-cargo.ps1`). Los releases se publican aparte, con `release.yml`, que además compila el motor y copia a `dist\` el motor, los modelos (verificados con SHA-256) y las DLL de la CRT.
 
 ## Convenciones
 

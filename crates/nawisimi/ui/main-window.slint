@@ -435,6 +435,8 @@ export component MainWindow inherits Window {
     in-out property <string> source-text;
     in property <[CardData]> cards;
     in property <Notice> notice;
+    // Ningún servicio de esta edición traduce sin una API key propia (decisión 0015).
+    in property <bool> needs-api-key;
     // Segundos desde que se copió el texto de `Notice.clipboard-text`.
     in property <int> clipboard-age;
     // Atajos que no se pudieron registrar; vacío si todos están bien.
@@ -466,6 +468,7 @@ export component MainWindow inherits Window {
     callback close-clicked();
     callback history-clicked();
     callback settings-clicked();
+    callback configure-services-clicked();
     callback translate-clicked();
     callback source-edited();
     callback clear-clicked();
@@ -863,12 +866,13 @@ export component MainWindow inherits Window {
                             : root.notice == Notice.no-text-recognized ? @tr("No se reconoció texto en la región.")
                             : root.notice == Notice.ocr-unavailable ? @tr("Windows no tiene idiomas de OCR instalados. Agrega uno en Configuración > Hora e idioma > Idioma.")
                             : root.notice == Notice.image-too-large ? @tr("La región es demasiado grande para el OCR. Elige un área más pequeña.")
+                            : root.notice == Notice.no-provider && root.needs-api-key ? @tr("Para traducir, configura un servicio con tu propia clave de API: DeepL o uno compatible con OpenAI.")
                             : root.notice == Notice.no-provider ? @tr("No hay servicios de traducción activos. Activa alguno en la configuración.")
                             : root.notice == Notice.ocr-copy-failed ? @tr("Texto reconocido. No se pudo copiar al portapapeles.")
                             : root.notice == Notice.ocr-copied-fallback ? @tr("Texto reconocido y copiado al portapapeles. PaddleOCR no pudo leer la captura: se usó el OCR de Windows.")
                             : @tr("Texto reconocido y copiado al portapapeles.");
                         action: root.notice == Notice.no-provider ? @tr("Configurar") : "";
-                        action-clicked => { root.settings-clicked(); }
+                        action-clicked => { root.configure-services-clicked(); }
                     }
                 }
 

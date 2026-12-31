@@ -10,6 +10,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
+use nawisimi_platform_windows::package::is_packaged;
 use nawisimi_platform_windows::{autostart, shell_icons};
 use nawisimi_storage::AppConfig;
 use velopack::sources::GithubSource;
@@ -33,6 +34,10 @@ static DOWNLOADED: Mutex<Option<Downloaded>> = Mutex::new(None);
 /// versión descargada que no se llegó a instalar, la instala y reinicia la app. Fuera de una
 /// instalación de Velopack (por ejemplo con `cargo run`) no hace nada.
 pub fn init() {
+    // La edición de Microsoft Store la instala y actualiza Windows (decisión 0015).
+    if is_packaged() {
+        return;
+    }
     VelopackApp::build()
         // Lo ejecuta la versión nueva, ya instalada. Sin esto, el acceso directo del escritorio puede
         // seguir con el ícono de la versión anterior.
@@ -48,6 +53,10 @@ pub fn init() {
 /// Busca una versión nueva y, si la hay, la descarga. Vuelve enseguida: el trabajo corre en un hilo
 /// propio (no en tokio, para que un cierre de la app no espere a una descarga a medias).
 pub fn start(config: &AppConfig) {
+    if is_packaged() {
+        tracing::debug!("las actualizaciones están a cargo de Microsoft Store");
+        return;
+    }
     if !should_check(config) {
         tracing::debug!("la búsqueda de actualizaciones está desactivada en la configuración");
         return;
